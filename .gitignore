@@ -1,0 +1,79 @@
+
+# ==========================================
+# Dataset and model weights
+# ==========================================
+datasets/
+models/
+
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# ==========================================
+# Generated experiment data
+# ==========================================
+results/
+_archive/
+
+*.npz
+*.npy
+*.pkl
+*.joblib
+
+# ==========================================
+# Videos and archives
+# ==========================================
+*.avi
+*.mp4
+*.mov
+*.mkv
+*.zip
+*.7z
+*.tar
+*.gz
+
+# ==========================================
+# Python
+# ==========================================
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ==========================================
+# Virtual environments
+# ==========================================
+.venv/
+venv/
+env/
+.conda/
+
+# ==========================================
+# IDE and operating system
+# ==========================================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ==========================================
+# Logs and temporary files
+# ==========================================
+*.log
+*.tmp
+*.bak
+logs/
+tmp/
+
+# ==========================================
+# Local configuration and secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+
+secrets/
+credentials/

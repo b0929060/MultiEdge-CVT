@@ -1,0 +1,894 @@
+
+from pathlib import Path
+import argparse
+import time
+import csv
+
+import cv2
+import numpy as np
+import torch
+from ultralytics import YOLO
+import sys
+
+
+# ==================================================
+# 1. Configuration
+# ==================================================
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.reid import VehicleReID
+from src.feature_cache import FeatureCache
+
+DATASET = ROOT / "datasets" / "CityFlowV2"
+MODEL_PATH = ROOT / "models" / "yolo11n.pt"
+
+SPLIT = "validation"
+SCENARIO = "S02"
+
+CAMERAS = ["c007", "c006", "c009"]
+
+parser = argparse.ArgumentParser()
+
+parser.add_argument("--start", type=float, default=145)
+parser.add_argument("--end", type=float, default=195)
+
+parser.add_argument("--offset6", type=float, default=0.0)
+parser.add_argument("--offset7", type=float, default=-8.0)
+parser.add_argument("--offset9", type=float, default=0.0)
+
+parser.add_argument("--imgsz", type=int, default=640)
+parser.add_argument("--conf", type=float, default=0.25)
+
+parser.add_argument(
+    "--layout",
+    choices=["grid", "vertical", "horizontal"],
+    default="grid"
+)
+
+parser.add_argument(
+    "--benchmark",
+    action="store_true"
+)
+parser.add_argument(
+    "--display-fps",
+    type=float,
+    default=5.0
+)
+parser.add_argument(
+    "--reid-interval",
+    type=int,
+    default=10
+)
+
+parser.add_argument(
+    "--reid-history",
+    type=int,
+    default=5
+)
+args = parser.parse_args()
+if args.display_fps <= 0:
+    raise ValueError("display-fps must be positive")
+if args.reid_interval <= 0:
+    raise ValueError("Invalid Re-ID interval")
+
+if args.reid_history <= 0:
+    raise ValueError("Invalid feature history size")
+
+DISPLAY_INTERVAL = 1.0 / args.display_fps
+
+if args.end <= args.start:
+    raise ValueError("end must be greater than start")
+
+manual_offsets = {
+    "c006": args.offset6,
+    "c007": args.offset7,
+    "c009": args.offset9
+}
+
+run_name = time.strftime("%Y%m%d_%H%M%S")
+
+OUTPUT = (
+    ROOT / "results" /
+    "multicam_tracking" / run_name
+)
+
+OUTPUT.mkdir(parents=True, exist_ok=True)
+
+DISPLAY_W = 640
+DISPLAY_H = 360
+
+WINDOW_NAME = "S02 - Multi Camera Tracking"
+
+assert torch.cuda.is_available(), "CUDA unavailable"
+
+print("GPU:", torch.cuda.get_device_name(0))
+
+
+# ==================================================
+# 2. Load official timestamps
+# ==================================================
+
+offsets = {}
+
+timestamp_path = (
+    DATASET / "cam_timestamp" / f"{SCENARIO}.txt"
+)
+
+for line in timestamp_path.read_text().splitlines():
+
+    if line.strip():
+
+        camera, offset = line.split()
+        offsets[camera] = float(offset)
+
+
+# ==================================================
+# 3. Display functions
+# ==================================================
+
+def resize_with_padding(image, target_w, target_h):
+
+    h, w = image.shape[:2]
+
+    scale = min(target_w / w, target_h / h)
+
+    new_w = max(1, int(w * scale))
+    new_h = max(1, int(h * scale))
+
+    resized = cv2.resize(
+        image,
+        (new_w, new_h),
+        interpolation=cv2.INTER_AREA
+    )
+
+    canvas = np.zeros(
+        (target_h, target_w, 3),
+        dtype=np.uint8
+    )
+
+    x = (target_w - new_w) // 2
+    y = (target_h - new_h) // 2
+
+    canvas[y:y+new_h, x:x+new_w] = resized
+
+    return canvas
+
+
+def stack_panels(panels, layout):
+
+    if layout == "vertical":
+        return np.vstack(panels)
+
+    if layout == "horizontal":
+        return np.hstack(panels)
+
+    bottom = np.hstack([
+        panels[1],
+        panels[2]
+    ])
+
+    top = np.zeros_like(bottom)
+
+    h, w = panels[0].shape[:2]
+    x = (top.shape[1] - w) // 2
+
+    top[:h, x:x+w] = panels[0]
+
+    return np.vstack([top, bottom])
+
+
+# ==================================================
+# 4. Initialize independent camera trackers
+# ==================================================
+
+streams = {}
+reid_model = VehicleReID(
+    ROOT / "models" / "vehicle_reid.onnx"
+)
+
+torch.cuda.reset_peak_memory_stats()
+
+for camera in CAMERAS:
+
+    video_path = (
+        DATASET / SPLIT / SCENARIO /
+        camera / "vdo.avi"
+    )
+
+    cap = cv2.VideoCapture(str(video_path))
+
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open {video_path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+
+    if fps <= 0:
+        raise RuntimeError(f"Invalid FPS: {camera}")
+
+    frame_count = int(
+        cap.get(cv2.CAP_PROP_FRAME_COUNT)
+    )
+
+    effective_offset = (
+        offsets[camera] - manual_offsets[camera]
+    )
+
+    local_start = max(
+        0.0,
+        args.start - effective_offset
+    )
+
+    start_index = int(
+        np.floor(local_start * fps + 1e-8)
+    )
+
+    if start_index >= frame_count:
+        raise ValueError(f"Start exceeds video: {camera}")
+
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start_index)
+
+    streams[camera] = {
+        "cap": cap,
+        "model": YOLO(str(MODEL_PATH)),
+        "fps": fps,
+        "count": frame_count,
+        "offset": effective_offset,
+        "next_index": start_index,
+        "last_index": -1,
+        "panel": np.zeros(
+            (DISPLAY_H, DISPLAY_W, 3),
+            dtype=np.uint8
+        ),
+        "processed": 0,
+        "times": [],
+        "finished": False,
+        "last_render_time": float("-inf"),
+        "feature_cache": FeatureCache(interval=args.reid_interval,history_size=args.reid_history),
+        "reid_count": 0,
+        "reid_times": []
+    }
+
+    print(
+        f"{camera}: FPS={fps}, "
+        f"official offset={offsets[camera]:.3f}, "
+        f"manual correction={manual_offsets[camera]:+.3f}, "
+        f"effective offset={effective_offset:.3f}"
+    )
+
+
+# ==================================================
+# 5. CSV output
+# ==================================================
+
+track_file = open(
+    OUTPUT / "tracking_results.csv",
+    "w",
+    newline="",
+    encoding="utf-8"
+)
+
+track_writer = csv.writer(track_file)
+
+track_writer.writerow([
+    "camera",
+    "frame_id",
+    "global_time",
+    "local_id",
+    "class_id",
+    "confidence",
+    "x1", "y1", "x2", "y2",
+    "center_x", "center_y",
+    "bottom_x", "bottom_y"
+])
+
+perf_file = open(
+    OUTPUT / "performance.csv",
+    "w",
+    newline="",
+    encoding="utf-8"
+)
+
+perf_writer = csv.writer(perf_file)
+
+perf_writer.writerow([
+    "camera",
+    "frame_id",
+    "global_time",
+    "tracking_ms",
+    "decode_ms",
+    "tracked_objects",
+    "gpu_allocated_mb",
+    "gpu_reserved_mb"
+])
+
+
+# ==================================================
+# 6. Process one frame
+# ==================================================
+
+def process_frame(camera, stream):
+
+    index = stream["next_index"]
+
+    if index >= stream["count"]:
+        stream["finished"] = True
+        return False
+
+    global_time = (
+        stream["offset"] + index / stream["fps"]
+    )
+
+    if global_time >= args.end:
+        stream["finished"] = True
+        return False
+
+    decode_start = time.perf_counter()
+
+    ret, frame = stream["cap"].read()
+
+    decode_ms = (
+        time.perf_counter() - decode_start
+    ) * 1000
+
+    if not ret:
+        stream["finished"] = True
+        return False
+
+    stream["next_index"] += 1
+    stream["last_index"] = index
+
+    # Independent YOLO and ByteTrack instance
+    start = time.perf_counter()
+
+    result = stream["model"].track(
+        frame,
+        persist=True,
+        tracker="bytetrack.yaml",
+        device=0,
+        imgsz=args.imgsz,
+        conf=args.conf,
+        classes=[2, 3, 5, 7],
+        verbose=False
+    )[0]
+
+    torch.cuda.synchronize()
+
+    elapsed = (
+        time.perf_counter() - start
+    )
+
+    stream["processed"] += 1
+    stream["times"].append(elapsed)
+
+    boxes = result.boxes
+    tracked_objects = 0
+
+    if boxes is not None and boxes.id is not None:
+
+        ids = boxes.id.int().cpu().numpy()
+        bboxes = boxes.xyxy.cpu().numpy()
+        classes = boxes.cls.int().cpu().numpy()
+        scores = boxes.conf.cpu().numpy()
+
+        tracked_objects = len(ids)
+
+        for local_id, bbox, cls, conf in zip(
+            ids, bboxes, classes, scores
+        ):
+
+            x1, y1, x2, y2 = map(float, bbox)
+            local_id = int(local_id)
+
+            cache = stream["feature_cache"]
+
+            cache.observe(
+                local_id,
+                index + 1,
+                bbox
+            )
+
+            if cache.should_extract(
+                local_id,
+                index + 1
+            ):
+
+                H, W = frame.shape[:2]
+
+                left = max(0, int(x1))
+                top = max(0, int(y1))
+
+                right = min(W, int(x2))
+                bottom = min(H, int(y2))
+
+                crop = frame[
+                    top:bottom,
+                    left:right
+                ]
+
+                if (
+                    crop.size > 0
+                    and crop.shape[1] >= 40
+                    and crop.shape[0] >= 30
+                ):
+
+                    reid_start = time.perf_counter()
+
+                    feature = reid_model.extract(
+                        crop
+                    )
+
+                    reid_elapsed = (
+                        time.perf_counter()
+                        - reid_start
+                    )
+
+                    cache.update(
+                        local_id,
+                        index + 1,
+                        feature
+                    )
+
+                    stream["reid_count"] += 1
+
+                    stream["reid_times"].append(
+                        reid_elapsed
+                    )
+
+            cx = (x1 + x2) / 2
+            cy = (y1 + y2) / 2
+
+            bx = cx
+            by = y2
+
+            track_writer.writerow([
+                camera,
+                index + 1,
+                round(global_time, 3),
+                int(local_id),
+                int(cls),
+                float(conf),
+                x1, y1, x2, y2,
+                cx, cy,
+                bx, by
+            ])
+
+    perf_writer.writerow([
+        camera,
+        index + 1,
+        round(global_time, 3),
+        elapsed * 1000,
+        decode_ms,
+        tracked_objects,
+        torch.cuda.memory_allocated() / 1024**2,
+        torch.cuda.memory_reserved() / 1024**2
+    ])
+
+    if (
+        not args.benchmark
+        and global_time - stream["last_render_time"]
+        >= DISPLAY_INTERVAL - 1e-8
+    ):
+
+        stream["last_render_time"] = global_time
+
+        annotated = result.plot()
+
+        image_panel = resize_with_padding(
+            annotated,
+            DISPLAY_W,
+            DISPLAY_H - 55
+        )
+
+        header = np.zeros((55, DISPLAY_W, 3),dtype=np.uint8)
+
+        panel = np.vstack([header,image_panel])
+
+        cv2.rectangle(
+            panel,
+            (0, 0),
+            (DISPLAY_W, 55),
+            (20, 20, 20),
+            -1
+        )
+
+        cv2.putText(
+            panel,
+            f"{camera} | Global: {global_time:.2f}s",
+            (10, 22),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (255, 255, 255),
+            2
+        )
+
+        cv2.putText(
+            panel,
+            f"Track: {elapsed*1000:.1f} ms"
+            f" | IDs: {tracked_objects}",
+            (10, 45),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (0, 255, 0),
+            1
+        )
+
+        stream["panel"] = panel
+
+    return True
+
+
+# ==================================================
+# 7. Main synchronized tracking loop
+# ==================================================
+
+layout = args.layout
+
+if not args.benchmark:
+
+    cv2.namedWindow(
+        WINDOW_NAME,
+        cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO
+    )
+
+    cv2.resizeWindow(WINDOW_NAME, 1280, 720)
+
+# Process initial frames before starting playback clock
+for camera, stream in streams.items():
+    process_frame(camera, stream)
+
+wall_start = time.perf_counter()
+
+paused = False
+pause_start = 0.0
+paused_duration = 0.0
+
+lag_history = []
+last_display_time = float("-inf")
+
+try:
+
+    while True:
+
+        active = [
+            (camera, stream)
+            for camera, stream in streams.items()
+            if not stream["finished"]
+        ]
+
+        if not active:
+            break
+
+        if not paused:
+
+            # Process the next chronological frame.
+            # Never skip frames to catch up.
+            camera, stream = min(
+                active,
+                key=lambda item: (
+                    item[1]["offset"]
+                    + item[1]["next_index"]
+                    / item[1]["fps"]
+                )
+            )
+
+            next_time = (
+                stream["offset"]
+                + stream["next_index"]
+                / stream["fps"]
+            )
+
+            if args.benchmark:
+
+                process_frame(camera, stream)
+
+            else:
+
+                playback_time = (
+                    args.start
+                    + time.perf_counter()
+                    - wall_start
+                    - paused_duration
+                )
+
+                if next_time <= playback_time:
+
+                    process_frame(camera, stream)
+
+                    lag = max(
+                        0.0,
+                        args.start
+                        + time.perf_counter()
+                        - wall_start
+                        - paused_duration
+                        - next_time
+                    )
+
+                    lag_history.append(lag)
+
+        if args.benchmark:
+            continue
+        
+        if args.benchmark:
+            continue
+
+        now = time.perf_counter()
+
+        if now - last_display_time < DISPLAY_INTERVAL:
+
+            if paused:
+                time.sleep(0.002)
+
+            continue
+
+        last_display_time = now
+
+        panels = [
+            streams[c]["panel"]
+            for c in CAMERAS
+        ]
+
+        canvas = stack_panels(panels, layout)
+
+        current_lag = (
+            lag_history[-1] if lag_history else 0.0
+        )
+
+        cv2.putText(
+            canvas,
+            f"Latest frame lag: {current_lag*1000:.0f} ms",
+            (10, 28),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.6,
+            (0, 255, 255),
+            2
+        )
+
+        cv2.imshow(WINDOW_NAME, canvas)
+
+        key = cv2.waitKey(1) & 0xFF
+
+        if key == ord("q"):
+            break
+
+        elif key == ord(" "):
+
+            if not paused:
+                paused = True
+                pause_start = time.perf_counter()
+
+            else:
+                paused_duration += (
+                    time.perf_counter() - pause_start
+                )
+
+                paused = False
+
+        elif key == ord("1"):
+            layout = "grid"
+            cv2.resizeWindow(WINDOW_NAME, 1280, 720)
+
+        elif key == ord("2"):
+            layout = "vertical"
+            cv2.resizeWindow(WINDOW_NAME, 480, 810)
+
+        elif key == ord("3"):
+            layout = "horizontal"
+            cv2.resizeWindow(WINDOW_NAME, 1440, 270)
+
+        elif key == ord("s"):
+
+            save_path = (
+                OUTPUT /
+                f"snapshot_{time.time_ns()}.jpg"
+            )
+
+            cv2.imwrite(str(save_path), canvas)
+
+            print("Saved:", save_path)
+
+finally:
+
+    if paused:
+        paused_duration += (
+            time.perf_counter() - pause_start
+        )
+
+    wall_elapsed = max(
+        1e-6,
+        time.perf_counter()
+        - wall_start
+        - paused_duration
+    )
+
+    for stream in streams.values():
+        stream["cap"].release()
+
+    track_file.close()
+    perf_file.close()
+
+    cv2.destroyAllWindows()
+
+
+# ==================================================
+# 8. Benchmark summary
+# ==================================================
+
+print("\n========== MULTICAM SUMMARY ==========")
+
+total_frames = 0
+
+for camera, stream in streams.items():
+
+    total_frames += stream["processed"]
+
+    # Exclude warm-up frames
+    times = stream["times"][20:]
+
+    if not times:
+        times = stream["times"]
+
+    if not times:
+        continue
+
+    mean_time = np.mean(times)
+    p95_time = np.percentile(times, 95)
+
+    print(
+        f"{camera}: "
+        f"frames={stream['processed']}, "
+        f"mean={mean_time*1000:.2f} ms, "
+        f"P95={p95_time*1000:.2f} ms"
+    )
+
+measured_frames = max(0, total_frames - len(CAMERAS))
+
+print("\nTotal processed frames:", total_frames)
+print(f"Wall time (excluding startup): {wall_elapsed:.2f}s")
+
+print(
+    f"Aggregate processing FPS: "
+    f"{measured_frames / wall_elapsed:.2f}"
+)
+
+if lag_history:
+
+    print(
+        f"Mean frame lag: "
+        f"{np.mean(lag_history)*1000:.2f} ms"
+    )
+
+    print(
+        f"P95 frame lag: "
+        f"{np.percentile(lag_history,95)*1000:.2f} ms"
+    )
+
+    print(
+        f"Max frame lag: "
+        f"{max(lag_history)*1000:.2f} ms"
+    )
+
+print(
+    f"Peak allocated VRAM: "
+    f"{torch.cuda.max_memory_allocated()/1024**2:.2f} MB"
+)
+
+print(
+    f"Peak reserved VRAM: "
+    f"{torch.cuda.max_memory_reserved()/1024**2:.2f} MB"
+)
+
+print("\nResults saved to:", OUTPUT)
+print("\n===== Re-ID Summary =====")
+
+total_reid = 0
+
+for camera, stream in streams.items():
+
+    count = stream["reid_count"]
+
+    total_reid += count
+
+    times = np.array(
+        stream["reid_times"]
+    ) * 1000
+
+    print(f"\n{camera}")
+
+    print(
+        "Re-ID extractions:",
+        count
+    )
+
+    print(
+        "Cached Local IDs:",
+        len(
+            stream["feature_cache"]
+            .features
+        )
+    )
+
+    if len(times) > 0:
+
+        print(
+            f"Mean Re-ID: "
+            f"{times.mean():.2f} ms"
+        )
+
+        print(
+            f"P95 Re-ID: "
+            f"{np.percentile(times, 95):.2f} ms"
+        )
+
+print("\nTotal Re-ID extractions:", total_reid)
+
+print(
+    f"Re-ID extraction rate: "
+    f"{total_reid / wall_elapsed:.2f} / sec"
+)
+
+feature_dir = OUTPUT / "features"
+
+feature_dir.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+for camera, stream in streams.items():
+
+    cache = stream["feature_cache"]
+
+    ids = []
+    features = []
+    last_frames = []
+    last_seen = []
+    last_bboxes = []
+
+    for local_id in cache.features:
+
+        embedding = cache.get_embedding(
+            local_id
+        )
+
+        if embedding is None:
+            continue
+
+        ids.append(local_id)
+
+        features.append(embedding)
+
+        last_frames.append(
+            cache.last_frame[local_id]
+        )
+
+        last_seen.append(
+            cache.last_seen[local_id]
+        )
+
+        last_bboxes.append(
+            cache.last_bbox[local_id]
+        )
+
+    if features:
+
+        np.savez_compressed(
+            feature_dir / f"{camera}.npz",
+
+            local_ids=np.array(ids),
+
+            embeddings=np.stack(features),
+
+            last_feature_frames=np.array(
+                last_frames
+            ),
+
+            last_seen_frames=np.array(
+                last_seen
+            ),
+
+            last_bboxes=np.array(
+                last_bboxes
+            )
+        )
+
+print("Features saved to:", feature_dir)
