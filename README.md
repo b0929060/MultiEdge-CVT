@@ -1,6 +1,4 @@
 # 智慧停車場跨邊緣節點車輛追蹤系統
-  
-> **目前停在離線 Vehicle Re-ID 驗證完成。上一輪提出的 `feature_cache.py`、`track_multicam_reid.py` 與 R3 整合實驗均尚未執行。**
 
 ## 1. 專案目標與範圍
 
