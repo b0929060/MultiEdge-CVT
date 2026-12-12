@@ -1,7 +1,5 @@
 # 智慧停車場跨邊緣節點車輛追蹤系統
-
-> 專案進度快照：2026-12-07 23:45（台灣時間）  
-> 本機專案：`C:\Users\biolab\edge`  
+  
 > **目前停在離線 Vehicle Re-ID 驗證完成。上一輪提出的 `feature_cache.py`、`track_multicam_reid.py` 與 R3 整合實驗均尚未執行。**
 
 ## 1. 專案目標與範圍
@@ -194,7 +192,7 @@ python .\scripts\test_reid.py
 
 ## 5. 下一步：R3 即時 Tracking + Re-ID 整合（全部未做）
 
-**下次開工從這裡開始，不必重跑前面的 GT 裁切、Tracking benchmark 或離線 Re-ID。**
+
 
 - [ ] 建立 `src/feature_cache.py`：每台 Camera 各自管理 Local ID、最近有效 embedding、最後擷取 frame、last_seen、bbox；保留最近 5 份並平均後 L2 normalize。
 - [ ] 複製現有穩定版本 `track_multicam.py` 為 `scripts/track_multicam_reid.py`，保留原版 Baseline。
@@ -289,6 +287,3 @@ Demo 建議：三畫面＋Global ID＋候選節點＋Handoff log＋傳輸模式�
 - [ ] Adaptive Information Sharing
 - [ ] 正式實驗、Demo、期末報告
 
----
-
-紀錄依據：截至 2026-12-07 23:45 的對話、使用者終端輸出、資料集 README/offset 與上傳的 CSV。未完成項目均為規劃，不代表已建立檔案或已取得實驗結果。
