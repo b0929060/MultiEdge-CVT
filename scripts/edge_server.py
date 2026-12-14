@@ -448,6 +448,13 @@ def reset_state():
 # Start Server
 # ==================================================
 
+# Multi-mode sharing integration
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.multi_mode_sharing import install_multimode_route
+install_multimode_route(app, receive, HandoffMessage, args.camera)
+
 if __name__ == "__main__":
 
     uvicorn.run(
