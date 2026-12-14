@@ -28,6 +28,11 @@ parser.add_argument(
     required=True
 )
 
+parser.add_argument(
+    "--host",
+    default="127.0.0.1"
+)
+
 args = parser.parse_args()
 
 app = FastAPI()
@@ -452,6 +457,6 @@ if __name__ == "__main__":
 
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host=args.host,
         port=args.port
     )
