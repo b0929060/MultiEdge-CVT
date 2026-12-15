@@ -62,29 +62,93 @@ def png_body(crop):
     if len(data)>2_000_000: raise ValueError('crop exceeds API body limit')
     return {'png_b64':data}
 
+def warmup_body():
+    # Prefer the real validation crop. A deterministic image is only a startup probe,
+    # never a tracking sample, handoff, or accuracy measurement.
+    fixture = ROOT/'results/reid_validation/c007_fixture.png'
+    crop = cv2.imread(str(fixture)) if fixture.is_file() else None
+    if crop is None or crop.size == 0:
+        y,x = np.indices((208,208))
+        crop = np.stack(((x*2)%256,(y*2)%256,(x+y)%256),axis=-1).astype(np.uint8)
+    return png_body(crop)
+
+
+def ensure_ready(relays, *, wait_s=15.0, poll_s=0.5, body_factory=warmup_body):
+    """Warm cold workers once, then wait for fresh, idle resource snapshots."""
+    def fresh(c, ready=False):
+        deadline = time.monotonic()+wait_s
+        while True:
+            snap=relays[c].call('/resources')
+            worker=snap.get('reid') or {}
+            if (snap.get('camera',c)==c and snap.get('stale') is False
+                and isinstance(worker.get('model_ready'),bool)
+                and (not ready or worker['model_ready'])
+                and worker.get('queue_depth',0)==0 and worker.get('active_inference',0)==0):
+                return worker
+            if time.monotonic()>=deadline:
+                raise RuntimeError('resource snapshot stale, worker busy or model not ready')
+            time.sleep(poll_s)
+    # Check every node before issuing any warm-up, and never reset on a failed preflight.
+    for c in CAMERAS:
+        try:
+            if relays[c].call('/health').get('camera')!=c: raise RuntimeError('wrong camera')
+        except Exception as exc: raise RuntimeError(f'{c}: health check failed: {exc}') from exc
+    for c in CAMERAS:
+        try:
+            worker=fresh(c)
+            if not worker['model_ready']:
+                print(f'[Preflight] {c}: warming Re-ID model...',flush=True)
+                reply=relays[c].call('/reid/local',body_factory())
+                f=np.frombuffer(base64.b64decode(reply['embedding_b64'],validate=True),dtype='<f4')
+                if reply.get('camera')!=c or f.shape!=(512,) or not np.isfinite(f).all() or np.linalg.norm(f)<1e-8:
+                    raise RuntimeError('invalid warm-up embedding')
+                fresh(c,ready=True)
+            print(f'[Preflight] {c}: model ready',flush=True)
+        except Exception as exc:
+            raise RuntimeError(f'{c}: Re-ID preflight failed: {exc}') from exc
+    # Recheck after sequential warm-up; do not blindly proceed with stale state.
+    for c in CAMERAS:
+        try: fresh(c,ready=True)
+        except Exception as exc: raise RuntimeError(f'{c}: final readiness check failed: {exc}') from exc
+
+
 class TrackingIntegration:
-    def __init__(self, output, args, relay_factory=Relay):
+    def __init__(self, output, args, relay_factory=Relay, *, preflight=ensure_ready):
         self.output = Path(output)
         self.args = args
         self.targets = ('c006','c009') if args.adaptive_target=='both' else (args.adaptive_target,)
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
-        self.started = time.perf_counter()
-        self.log = (self.output/'adaptive_tracking.jsonl').open('x',encoding='utf-8')
-        atexit.register(self.close)
+        self.log = None
+        self.created_output = False
         try:
-            for c in CAMERAS: self.relays[c] = relay_factory(c)
-            # Dedicated experiment environment only; removes previous test identities.
+            if (self.output/'adaptive_tracking.jsonl').exists():
+                raise RuntimeError('Run output already exists; start a new run')
             for c in CAMERAS:
-                if self.call(c,'/health').get('camera')!=c: raise RuntimeError('wrong camera')
-                snap=self.call(c,'/resources')
-                if snap.get('stale') is not False or not (snap.get('reid') or {}).get('model_ready'):
-                    raise RuntimeError(f'{c}: warm all three models and wait for fresh /resources before run')
+                try: self.relays[c] = relay_factory(c)
+                except Exception as exc: raise RuntimeError(f'{c}: could not start Docker relay: {exc}') from exc
+            preflight(self.relays)
+            # Dedicated experiment environment only. Reset only after all models pass preflight.
             for c in CAMERAS: self.call(c,'/reset',{})
+            self.created_output = not self.output.exists()
+            self.output.mkdir(parents=True,exist_ok=True)
+            self.log = (self.output/'adaptive_tracking.jsonl').open('x',encoding='utf-8')
+            self.started = time.perf_counter()  # excludes startup warm-up/reset
             self.record('run_start',targets=list(self.targets),bandwidth_mbps=args.adaptive_bandwidth_mbps,
-                        ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id)
+                        ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
+                        start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
+                        timing_scope='after_preflight')
         except BaseException:
-            self.close(); raise
+            self.close()
+            if self.created_output:
+                # Only remove our newly created empty log/directory, never existing results.
+                try:
+                    log_path=self.output/'adaptive_tracking.jsonl'
+                    if log_path.is_file() and log_path.stat().st_size==0: log_path.unlink()
+                    self.output.rmdir()
+                except OSError: pass
+            raise
+        atexit.register(self.close)
     def call(self,c,path,body=None): return self.relays[c].call(path,body)
     def record(self,kind,**row):
         self.log.write(json.dumps({'kind':kind,**row},allow_nan=False)+'\n'); self.log.flush()
@@ -130,7 +194,7 @@ class TrackingIntegration:
         for relay in self.relays.values():
             try: relay.close()
             except Exception: pass
-        self.log.close()
+        if self.log is not None: self.log.close()
     def finish(self):
         # Snapshot before closing the relays. Existing matches are predictions, not GT accuracy.
         identities=[]
@@ -138,6 +202,6 @@ class TrackingIntegration:
         with (self.output/'global_id_mapping.csv').open('w',newline='',encoding='utf-8') as f:
             fields=['camera','local_id','global_id','source_camera','event_id','similarity','assigned_time']
             writer=csv.DictWriter(f,fieldnames=fields,extrasaction='ignore'); writer.writeheader(); writer.writerows(identities)
-        summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started)
+        summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started,timing_scope="after_preflight")
         (self.output/'adaptive_summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
         print('Adaptive summary:',summary,flush=True)

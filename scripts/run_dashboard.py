@@ -41,7 +41,10 @@ def run_list(root):
     for p in sorted(root.iterdir(), reverse=True):
         if not RUN_RE.fullmatch(p.name) or not p.is_dir() or p.is_symlink() or p.resolve().parent != root.resolve(): continue
         summary=read_json(p/'adaptive_summary.json')
-        rows.append({'id':p.name, 'summary':summary if isinstance(summary,dict) else None})
+        summary=summary if isinstance(summary,dict) else None
+        try: has_log=(p/'adaptive_tracking.jsonl').stat().st_size>0
+        except OSError: has_log=False
+        rows.append({'id':p.name, 'summary':summary, 'status':'complete' if summary is not None else 'partial' if has_log else 'empty'})
     return rows
 
 def run_details(root, name):
@@ -87,7 +90,7 @@ def run_details(root, name):
                 if len(mappings)>=100: warning.append('Showing first 100 mappings'); break
                 mappings.append(row)
     except OSError: pass
-    return dict(id=name,summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
+    return dict(id=name,status='complete' if summary is not None else 'partial' if settings or total or (log.is_file() and log.stat().st_size>0) else 'empty',summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
 
 def make_handler(root, static):
     class Handler(BaseHTTPRequestHandler):

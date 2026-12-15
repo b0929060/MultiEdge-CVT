@@ -104,7 +104,8 @@ OUTPUT = (
     ("adaptive_tracking" if args.adaptive else "multicam_tracking") / run_name
 )
 
-OUTPUT.mkdir(parents=True, exist_ok=True)
+if not args.adaptive:
+    OUTPUT.mkdir(parents=True, exist_ok=True)
 
 DISPLAY_W = 640
 DISPLAY_H = 360
@@ -197,8 +198,6 @@ def stack_panels(panels, layout):
 streams = {}
 integration = None
 if args.adaptive:
-    from src.tracking_integration import TrackingIntegration
-    integration = TrackingIntegration(OUTPUT, args)
     reid_model = None
 else:
     reid_model = VehicleReID(
@@ -278,6 +277,16 @@ for camera in CAMERAS:
 # ==================================================
 # 5. CSV output
 # ==================================================
+
+# Stage 4.1.1: adaptive preflight before output
+if args.adaptive:
+    from src.tracking_integration import TrackingIntegration
+    try:
+        integration = TrackingIntegration(OUTPUT, args)
+    except Exception as exc:
+        for stream in streams.values():
+            stream["cap"].release()
+        raise SystemExit(f"Adaptive tracking startup failed: {exc}. Check Docker health, model mount and /resources.") from None
 
 track_file = open(
     OUTPUT / "tracking_results.csv",
