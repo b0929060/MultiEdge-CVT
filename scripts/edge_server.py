@@ -452,7 +452,14 @@ def reset_state():
 # ==================================================
 # Start Server
 # ==================================================
+# Resource monitoring integration
+import sys
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.resource_api import install_resource_api
+
+install_resource_api(app, args.camera)
 if __name__ == "__main__":
 
     uvicorn.run(

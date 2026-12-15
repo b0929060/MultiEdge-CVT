@@ -1,0 +1,11 @@
+# Optional peer health probing. All URLs are internal Docker DNS endpoints.
+services:
+  edge-c007:
+    environment:
+      EDGE_PEERS_JSON: '{"c006":"http://edge-c006:8000","c009":"http://edge-c009:8000"}'
+  edge-c006:
+    environment:
+      EDGE_PEERS_JSON: '{"c007":"http://edge-c007:8000","c009":"http://edge-c009:8000"}'
+  edge-c009:
+    environment:
+      EDGE_PEERS_JSON: '{"c007":"http://edge-c007:8000","c006":"http://edge-c006:8000"}'

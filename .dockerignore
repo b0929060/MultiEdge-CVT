@@ -6,3 +6,8 @@
 !scripts/
 !scripts/edge_server.py
 !scripts/smoke_test_handoff.py
+!requirements-monitor.txt
+!src/
+!src/resource_monitor.py
+!src/resource_api.py
+!scripts/smoke_test_resource_api.py

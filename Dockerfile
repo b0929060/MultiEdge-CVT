@@ -6,5 +6,9 @@ COPY docker/requirements-edge.txt /app/requirements-edge.txt
 RUN python -m pip install --no-cache-dir -r requirements-edge.txt
 RUN useradd --create-home --uid 10001 edgeuser
 COPY scripts/edge_server.py scripts/smoke_test_handoff.py /app/scripts/
+COPY requirements-monitor.txt /app/requirements-monitor.txt
+RUN python -m pip install --no-cache-dir -r requirements-monitor.txt
+COPY src/resource_monitor.py src/resource_api.py /app/src/
+COPY scripts/smoke_test_resource_api.py /app/scripts/
 USER edgeuser
 ENTRYPOINT ["python", "scripts/edge_server.py"]
