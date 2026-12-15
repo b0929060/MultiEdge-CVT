@@ -19,7 +19,13 @@ def check(camera, r):
     assert c and c['scope'] == 'cgroup_v2', 'cgroup v2 metrics unavailable'
     assert c['cpu_quota_cores'] == 1.0 and c['memory_limit_bytes'] == 536870912
     assert c['cpu_percent_one_core'] is not None and c['memory_current_bytes'] > 0
-    assert p['queue_depth'] is None
+    workload = r.get('reid')
+    if workload is None:
+        assert p['queue_depth'] is None
+    else:
+        assert p['queue_depth'] == workload['queue_depth']
+        assert type(workload['queue_depth']) is int and workload['queue_depth'] >= 0
+        assert workload['active_inference'] in (0, 1) and type(workload['model_ready']) is bool
     assert set(r['peers']) == set(PORTS) - {camera}
     for peer in r['peers'].values():
         assert peer['http_healthy'] is True and not peer['stale']

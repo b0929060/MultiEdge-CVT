@@ -74,8 +74,9 @@ class CgroupSampler:
 
 
 class ResourceService:
-    def __init__(self, camera, peers=None, *, interval=1.0, peer_interval=2.0, cgroup_path=None):
+    def __init__(self, camera, peers=None, *, interval=1.0, peer_interval=2.0, cgroup_path=None, workload=None):
         self.camera = camera
+        self.workload = workload
         self.peers = dict(peers or {})
         self.interval, self.peer_interval = interval, peer_interval
         if interval <= 0 or peer_interval <= 0:
@@ -91,8 +92,10 @@ class ResourceService:
         self.peer_data = {}
 
     def _sample(self):
-        # No task queue exists in the current Handoff API. Unknown is not zero.
-        data = {'process': self.monitor.sample(queue_depth=None), 'container': self.cgroup.sample()}
+        workload = self.workload.snapshot() if self.workload is not None else None
+        queue_depth = workload['queue_depth'] if workload is not None else None
+        data = {'process': self.monitor.sample(queue_depth=queue_depth), 'container': self.cgroup.sample(),
+                'reid': workload}
         with self.lock:
             self.local = (time.monotonic(), data)
 
@@ -147,12 +150,12 @@ class ResourceService:
             return out
 
 
-def install_resource_api(app, camera):
+def install_resource_api(app, camera, workload=None):
     peers = json.loads(os.getenv('EDGE_PEERS_JSON', '{}'))
     if not isinstance(peers, dict) or any(not isinstance(k, str) or not isinstance(v, str) or not v.startswith(('http://','https://')) for k,v in peers.items()):
         raise ValueError('EDGE_PEERS_JSON must map camera names to HTTP URLs')
     peers.pop(camera, None)
-    service = ResourceService(camera, peers)
+    service = ResourceService(camera, peers, workload=workload)
     previous_lifespan = app.router.lifespan_context
 
     @asynccontextmanager

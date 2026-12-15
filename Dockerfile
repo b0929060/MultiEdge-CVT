@@ -21,5 +21,7 @@ COPY docker/requirements-reid.txt /app/requirements-reid.txt
 RUN python -m pip install --no-cache-dir -c /app/requirements-edge.txt -r /app/requirements-reid.txt && python -m pip check
 COPY src/reid.py /app/src/
 COPY scripts/smoke_test_real_reid.py /app/scripts/
+COPY src/reid_workload.py /app/src/
+COPY scripts/smoke_test_reid_workload_compose.py /app/scripts/
 USER edgeuser
 ENTRYPOINT ["python", "scripts/edge_server.py"]

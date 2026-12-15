@@ -76,23 +76,20 @@ class ReidUnavailable(RuntimeError):
 
 
 class ReceiverReID:
-    """Lazy load once per receiving process; serialize model calls."""
+    """Lazy load once per receiving process; track serialized inference work."""
     def __init__(self, model_path=None):
+        from src.reid_workload import TrackedReID
         self.model_path = Path(model_path or os.environ.get('MULTIEDGE_REID_MODEL', str(ROOT / 'models/vehicle_reid.onnx')))
-        self.model = None
-        self.lock = threading.Lock()
+        self.engine = TrackedReID(lambda: make_reid(self.model_path), normalize512)
+
+    def snapshot(self):
+        return self.engine.snapshot()
 
     def extract(self, image):
-        with self.lock:
-            if self.model is None:
-                try:
-                    self.model = make_reid(self.model_path)
-                except Exception as exc:
-                    raise ReidUnavailable('Receiver Re-ID model unavailable; check model file and OpenVINO') from exc
-            try:
-                return self.model.extract(image)
-            except Exception as exc:
-                raise ReidUnavailable('Receiver Re-ID inference failed') from exc
+        try:
+            return self.engine.extract(image)
+        except Exception as exc:
+            raise ReidUnavailable('Receiver Re-ID model unavailable or inference failed; check model and OpenVINO') from exc
 
 
 def decode_payload(payload, receiver):

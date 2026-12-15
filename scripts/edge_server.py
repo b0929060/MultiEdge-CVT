@@ -458,15 +458,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Resource monitoring integration
 from src.resource_api import install_resource_api
+from src.multi_mode_sharing import (
+    ReceiverReID,
+    install_multimode_route
+)
 
-install_resource_api(app, args.camera)
+# Shared Re-ID inference worker
+reid_worker = ReceiverReID()
+
+# Resource monitoring integration
+install_resource_api(
+    app,
+    args.camera,
+    workload=reid_worker
+)
 
 # Multi-mode sharing integration
-from src.multi_mode_sharing import install_multimode_route
-
-install_multimode_route(app, receive, HandoffMessage, args.camera)
+install_multimode_route(
+    app,
+    receive,
+    HandoffMessage,
+    args.camera,
+    receiver=reid_worker
+)
 
 
 if __name__ == "__main__":
