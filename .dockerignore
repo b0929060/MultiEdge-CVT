@@ -20,3 +20,6 @@
 !configs/
 !configs/sharing_policy.json
 !scripts/smoke_test_adaptive_compose.py
+!docker/requirements-reid.txt
+!src/reid.py
+!scripts/smoke_test_real_reid.py

@@ -1,0 +1,18 @@
+# Optional real-model profile; weights are never built into the image.
+x-reid: &reid
+  environment:
+    MULTIEDGE_REID_MODEL: /app/models/vehicle_reid.onnx
+  volumes:
+    - type: bind
+      source: ./models/vehicle_reid.onnx
+      target: /app/models/vehicle_reid.onnx
+      read_only: true
+      bind:
+        create_host_path: false
+services:
+  edge-c007:
+    <<: *reid
+  edge-c006:
+    <<: *reid
+  edge-c009:
+    <<: *reid
