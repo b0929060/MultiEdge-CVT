@@ -1,4 +1,4 @@
-"""Local, read-only dashboard for MultiEdge-CVT Stage 4.1 (stdlib only)."""
+"""Local monitoring and experiment control for MultiEdge-CVT Stage 4.2 (stdlib only)."""
 import argparse
 import csv
 import json
@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from urllib.request import build_opener, ProxyHandler
+from dashboard_control import Controller
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTS = {'c007': 8007, 'c006': 8006, 'c009': 8009}
@@ -92,7 +93,8 @@ def run_details(root, name):
     except OSError: pass
     return dict(id=name,status='complete' if summary is not None else 'partial' if settings or total or (log.is_file() and log.stat().st_size>0) else 'empty',summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
 
-def make_handler(root, static):
+def make_handler(root, static, control=None):
+    control = control or Controller(ROOT)
     class Handler(BaseHTTPRequestHandler):
         def reply(self,status,body,kind='application/json; charset=utf-8'):
             if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False,allow_nan=False).encode('utf-8')
@@ -102,24 +104,48 @@ def make_handler(root, static):
             host=self.headers.get('Host','').split(':')[0]
             if host not in ('127.0.0.1','localhost'): return self.reply(403,{'error':'local access only'})
             u=urlsplit(self.path)
-            assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
+            assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/control.js':('control.js','text/javascript; charset=utf-8')}
             try:
                 if u.path in assets:
                     name,kind=assets[u.path]; return self.reply(200,(static/name).read_bytes(),kind)
                 if u.path=='/api/resources': return self.reply(200,{'at':datetime.now(timezone.utc).isoformat(),'nodes':resources()})
+                if u.path=='/api/control/status': return self.reply(200,control.status())
                 if u.path=='/api/runs': return self.reply(200,{'runs':run_list(root)})
                 if u.path=='/api/run': return self.reply(200,run_details(root,parse_qs(u.query).get('id',[''])[0]))
                 return self.reply(404,{'error':'not found'})
             except (ValueError,FileNotFoundError) as e: return self.reply(400,{'error':str(e)})
             except OSError: return self.reply(503,{'error':'file temporarily unavailable'})
+        def do_POST(self):
+            host=self.headers.get('Host','')
+            allowed={f'127.0.0.1:{self.server.server_port}',f'localhost:{self.server.server_port}'}
+            if host not in allowed or self.headers.get('Origin')!='http://'+host or self.headers.get('X-MultiEdge-Control')!='1':
+                return self.reply(403,{'error':'same-origin local control only'})
+            if self.headers.get_content_type()!='application/json': return self.reply(415,{'error':'JSON required'})
+            try:
+                length=int(self.headers.get('Content-Length','0'))
+                if not 0<length<=4096: raise ValueError('Invalid body length')
+                data=json.loads(self.rfile.read(length))
+                if not isinstance(data,dict): raise ValueError('JSON object required')
+                path=urlsplit(self.path).path
+                if path=='/api/control/network': result=control.network(data)
+                elif path=='/api/control/start': result=control.start(data)
+                elif path=='/api/control/stop': result=control.stop()
+                else: return self.reply(404,{'error':'not found'})
+                return self.reply(200,result)
+            except (ValueError,TypeError) as e: return self.reply(400,{'error':str(e)})
+            except (RuntimeError,OSError) as e: return self.reply(409,{'error':str(e)})
         def log_message(self,*args): pass
     return Handler
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--port',type=int,default=8501); args=p.parse_args()
-    server=ThreadingHTTPServer(('127.0.0.1',args.port),make_handler(ROOT/'results/adaptive_tracking', ROOT/'dashboard'))
+    control=Controller(ROOT)
+    server=ThreadingHTTPServer(('127.0.0.1',args.port),make_handler(ROOT/'results/adaptive_tracking', ROOT/'dashboard',control))
     print(f'Dashboard: http://127.0.0.1:{args.port} (Ctrl+C to stop)',flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
-    finally: server.server_close()
+    finally:
+        if control.running():
+            print('Tracking child still running. Stop it from the dashboard before shutdown; log:',control.log,flush=True)
+        server.server_close()
 if __name__=='__main__': main()
