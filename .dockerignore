@@ -11,3 +11,7 @@
 !src/resource_monitor.py
 !src/resource_api.py
 !scripts/smoke_test_resource_api.py
+!docker/requirements-multimode.txt
+!src/embedding_codec.py
+!src/multi_mode_sharing.py
+!scripts/smoke_test_multimode_compose.py

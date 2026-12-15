@@ -10,5 +10,9 @@ COPY requirements-monitor.txt /app/requirements-monitor.txt
 RUN python -m pip install --no-cache-dir -r requirements-monitor.txt
 COPY src/resource_monitor.py src/resource_api.py /app/src/
 COPY scripts/smoke_test_resource_api.py /app/scripts/
+COPY docker/requirements-multimode.txt /app/requirements-multimode.txt
+RUN python -m pip install --no-cache-dir -r requirements-multimode.txt
+COPY src/embedding_codec.py src/multi_mode_sharing.py /app/src/
+COPY scripts/smoke_test_multimode_compose.py /app/scripts/
 USER edgeuser
 ENTRYPOINT ["python", "scripts/edge_server.py"]
