@@ -28,6 +28,11 @@ parser.add_argument(
     required=True
 )
 
+parser.add_argument(
+    "--host",
+    default="127.0.0.1"
+)
+
 args = parser.parse_args()
 
 app = FastAPI()
@@ -448,17 +453,26 @@ def reset_state():
 # Start Server
 # ==================================================
 
-# Multi-mode sharing integration
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# Resource monitoring integration
+from src.resource_api import install_resource_api
+
+install_resource_api(app, args.camera)
+
+# Multi-mode sharing integration
 from src.multi_mode_sharing import install_multimode_route
+
 install_multimode_route(app, receive, HandoffMessage, args.camera)
+
 
 if __name__ == "__main__":
 
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host=args.host,
         port=args.port
     )

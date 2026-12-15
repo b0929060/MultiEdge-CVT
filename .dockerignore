@@ -1,0 +1,13 @@
+# Allowlist: never send datasets, weights, results, secrets, or Git history to the builder.
+**
+!Dockerfile
+!docker/
+!docker/requirements-edge.txt
+!scripts/
+!scripts/edge_server.py
+!scripts/smoke_test_handoff.py
+!requirements-monitor.txt
+!src/
+!src/resource_monitor.py
+!src/resource_api.py
+!scripts/smoke_test_resource_api.py
