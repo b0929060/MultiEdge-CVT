@@ -1,0 +1,122 @@
+"""Local, read-only dashboard for MultiEdge-CVT Stage 4.1 (stdlib only)."""
+import argparse
+import csv
+import json
+import re
+from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit, parse_qs
+from urllib.request import build_opener, ProxyHandler
+
+ROOT = Path(__file__).resolve().parents[1]
+PORTS = {'c007': 8007, 'c006': 8006, 'c009': 8009}
+RUN_RE = re.compile(r'\d{8}_\d{6}')
+MAX_LOG = 32 * 1024 * 1024
+
+def read_json(path):
+    try:
+        if path.stat().st_size > 1024 * 1024: return None
+        with path.open(encoding='utf-8-sig') as f: return json.load(f)
+    except (OSError, ValueError): return None
+
+def resources():
+    def get(item):
+        camera, port = item
+        try:
+            with build_opener(ProxyHandler({})).open(f'http://127.0.0.1:{port}/resources', timeout=2) as r:
+                snap = json.loads(r.read(1024 * 1024))
+            if snap.get('camera') != camera: raise ValueError('camera mismatch')
+            return camera, {'reachable': True, 'snapshot': snap}
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            return camera, {'reachable': False, 'error': str(e)}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return dict(pool.map(get, PORTS.items()))
+
+def run_list(root):
+    if not root.is_dir(): return []
+    rows=[]
+    for p in sorted(root.iterdir(), reverse=True):
+        if not RUN_RE.fullmatch(p.name) or not p.is_dir() or p.is_symlink() or p.resolve().parent != root.resolve(): continue
+        summary=read_json(p/'adaptive_summary.json')
+        rows.append({'id':p.name, 'summary':summary if isinstance(summary,dict) else None})
+    return rows
+
+def run_details(root, name):
+    if not RUN_RE.fullmatch(name): raise ValueError('invalid run ID')
+    p=root/name
+    if not p.is_dir() or p.is_symlink() or p.resolve().parent!=root.resolve(): raise FileNotFoundError('run not found')
+    recent=deque(maxlen=60); counts=Counter(); payload=Counter(); rtts=Counter(); rtt_n=Counter(); bytes_n=Counter(); settings={}; warning=[]; malformed=0; total=0
+    log=p/'adaptive_tracking.jsonl'
+    if log.is_file():
+        with log.open('rb') as f:
+            # Read only complete lines up to a fixed snapshot size; never count a partial write.
+            size=log.stat().st_size
+            if size>MAX_LOG:
+                warning.append('Log exceeds 32 MiB; showing final summary only.'); size=0
+            while f.tell()<size:
+                line=f.readline(size-f.tell())
+                if not line.endswith(b'\n'): break
+                try: row=json.loads(line)
+                except (ValueError,UnicodeError): malformed+=1; continue
+                if not isinstance(row,dict): malformed+=1; continue
+                if row.get('kind')=='run_start': settings=row; continue
+                result=row.get('result')
+                if not isinstance(result,dict): continue
+                if row.get('kind')=='handoff':
+                    decision=result.get('decision') or {}; tx=result.get('transmission') or {}; response=tx.get('response') or {}
+                    mode=decision.get('mode','unknown'); outcome=result.get('outcome','unknown')
+                    counts['handoff_attempts']+=1; counts['mode_'+mode]+=1; counts['outcome_'+outcome]+=1
+                    counts['source_reid_calls']+=result.get('source_reid_calls') or 0
+                    b=tx.get('payload_bytes'); rtt=tx.get('request_rtt_ms')
+                    if isinstance(b,(int,float)): payload[mode]+=b; bytes_n[mode]+=1
+                    if isinstance(rtt,(int,float)): rtts[mode]+=rtt; rtt_n[mode]+=1
+                    recent.append(dict(kind='handoff',time=row.get('global_time'),camera=row.get('camera'),target=row.get('target'),local_id=row.get('local_id'),mode=mode,reason=decision.get('reason'),outcome=outcome,bytes=b,rtt_ms=rtt,source_reid_calls=result.get('source_reid_calls'),receiver_reid_ms=response.get('receiver_reid_ms')))
+                elif row.get('kind')=='match':
+                    counts['match_attempts']+=1; counts['matched' if result.get('matched') else 'unmatched']+=1
+                    recent.append(dict(kind='match',time=row.get('global_time'),camera=row.get('camera'),local_id=row.get('local_id'),outcome='matched' if result.get('matched') else 'unmatched',global_id=result.get('global_id'),similarity=result.get('similarity')))
+                total+=1
+    if malformed: warning.append(f'{malformed} malformed log records skipped')
+    summary=read_json(p/'adaptive_summary.json'); summary=summary if isinstance(summary,dict) else None
+    mappings=[]
+    try:
+        with (p/'global_id_mapping.csv').open(encoding='utf-8-sig',newline='') as f:
+            for row in csv.DictReader(f):
+                if len(mappings)>=100: warning.append('Showing first 100 mappings'); break
+                mappings.append(row)
+    except OSError: pass
+    return dict(id=name,summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
+
+def make_handler(root, static):
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self,status,body,kind='application/json; charset=utf-8'):
+            if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False,allow_nan=False).encode('utf-8')
+            self.send_response(status); self.send_header('Content-Type',kind); self.send_header('Content-Length',str(len(body))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Content-Security-Policy',"default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'"); self.end_headers(); self.wfile.write(body)
+        def do_GET(self):
+            # Refuse non-loopback Host values (including DNS-rebinding requests).
+            host=self.headers.get('Host','').split(':')[0]
+            if host not in ('127.0.0.1','localhost'): return self.reply(403,{'error':'local access only'})
+            u=urlsplit(self.path)
+            assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
+            try:
+                if u.path in assets:
+                    name,kind=assets[u.path]; return self.reply(200,(static/name).read_bytes(),kind)
+                if u.path=='/api/resources': return self.reply(200,{'at':datetime.now(timezone.utc).isoformat(),'nodes':resources()})
+                if u.path=='/api/runs': return self.reply(200,{'runs':run_list(root)})
+                if u.path=='/api/run': return self.reply(200,run_details(root,parse_qs(u.query).get('id',[''])[0]))
+                return self.reply(404,{'error':'not found'})
+            except (ValueError,FileNotFoundError) as e: return self.reply(400,{'error':str(e)})
+            except OSError: return self.reply(503,{'error':'file temporarily unavailable'})
+        def log_message(self,*args): pass
+    return Handler
+
+def main():
+    p=argparse.ArgumentParser(); p.add_argument('--port',type=int,default=8501); args=p.parse_args()
+    server=ThreadingHTTPServer(('127.0.0.1',args.port),make_handler(ROOT/'results/adaptive_tracking', ROOT/'dashboard'))
+    print(f'Dashboard: http://127.0.0.1:{args.port} (Ctrl+C to stop)',flush=True)
+    try: server.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: server.server_close()
+if __name__=='__main__': main()
