@@ -1,6 +1,7 @@
 FROM python:3.10-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 WORKDIR /app
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iproute2 iperf3 && rm -rf /var/lib/apt/lists/*
 COPY docker/requirements-edge.txt /app/requirements-edge.txt
 RUN python -m pip install --no-cache-dir -r requirements-edge.txt
 RUN useradd --create-home --uid 10001 edgeuser
