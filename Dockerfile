@@ -14,5 +14,8 @@ COPY docker/requirements-multimode.txt /app/requirements-multimode.txt
 RUN python -m pip install --no-cache-dir -r requirements-multimode.txt
 COPY src/embedding_codec.py src/multi_mode_sharing.py /app/src/
 COPY scripts/smoke_test_multimode_compose.py /app/scripts/
+COPY src/sharing_policy.py src/adaptive_runtime.py /app/src/
+COPY configs/sharing_policy.json /app/configs/
+COPY scripts/smoke_test_adaptive_compose.py /app/scripts/
 USER edgeuser
 ENTRYPOINT ["python", "scripts/edge_server.py"]

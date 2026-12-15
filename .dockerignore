@@ -15,3 +15,8 @@
 !src/embedding_codec.py
 !src/multi_mode_sharing.py
 !scripts/smoke_test_multimode_compose.py
+!src/sharing_policy.py
+!src/adaptive_runtime.py
+!configs/
+!configs/sharing_policy.json
+!scripts/smoke_test_adaptive_compose.py
