@@ -483,7 +483,15 @@ install_multimode_route(
     receiver=reid_worker
 )
 
+# Adaptive sharing integration
+from src.adaptive_api import install_adaptive_api
 
+install_adaptive_api(
+    app,
+    args.camera,
+    reid_worker,
+    port=args.port
+)
 if __name__ == "__main__":
 
     uvicorn.run(

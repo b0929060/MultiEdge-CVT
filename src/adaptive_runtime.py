@@ -7,9 +7,10 @@ import json
 import math
 from pathlib import Path
 from datetime import datetime, timezone
+import time
 from urllib.request import build_opener, ProxyHandler
 
-from src.sharing_policy import Capabilities, PolicyConfig, decide_sharing, dispatch_decision
+from src.sharing_policy import Capabilities, PolicyConfig, decide_sharing, dispatch_decision, _fresh
 
 
 class AdaptiveRuntime:
@@ -42,41 +43,63 @@ class AdaptiveRuntime:
 
     def handoff(self, target_camera, global_id, event_time, *, bandwidth_mbps=None,
                 crop=None, cached_embedding=None, extract_embedding=None,
-                receiver_reid_ready=False, require_float32=False, quality=75, ttl=15.0):
+                receiver_reid_ready=False, require_float32=False, quality=75, ttl=15.0,
+                live_readiness=False):
         if target_camera not in self.peers or target_camera == self.source_camera:
             raise ValueError('unknown target camera')
         if bandwidth_mbps is not None and (isinstance(bandwidth_mbps, bool) or not isinstance(bandwidth_mbps, (int, float)) or not math.isfinite(bandwidth_mbps) or bandwidth_mbps <= 0):
             raise ValueError('bandwidth_mbps must be positive or None')
         source = receiver = link = None
+        source_ready = extract_embedding is not None
+        if live_readiness:
+            source_ready = receiver_reid_ready = False
         errors = []
         try:
             local = self._fetch(self.source_url, self.source_camera)
             source = local['process']
+            if live_readiness:
+                source_ready = extract_embedding is not None and (local.get('reid') or {}).get('model_ready') is True
             probe = local.get('peers', {}).get(target_camera)
             if isinstance(probe, dict) and probe.get('camera') == target_camera and probe.get('stale') is False:
                 link = dict(probe, configured_bandwidth_mbps=bandwidth_mbps)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             errors.append('source: ' + str(exc))
         try:
-            receiver = self._fetch(self.peers[target_camera], target_camera)['process']
+            remote = self._fetch(self.peers[target_camera], target_camera)
+            receiver = remote['process']
+            if live_readiness:
+                receiver_reid_ready = (remote.get('reid') or {}).get('model_ready') is True
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             errors.append('receiver: ' + str(exc))
             # A failed direct request overrides a previously successful cached health probe.
             link = None
-        caps = Capabilities(extract_embedding is not None, receiver_reid_ready,
+        if live_readiness:
+            now = datetime.now(timezone.utc)
+            source_ready = source_ready and _fresh(source, now, self.config.max_age_s)
+            receiver_reid_ready = receiver_reid_ready and _fresh(receiver, now, self.config.max_age_s)
+        caps = Capabilities(source_ready, receiver_reid_ready,
                             crop is not None, cached_embedding is not None, require_float32)
         decision = decide_sharing(source, receiver, link, capabilities=caps, config=self.config,
                                   previous_mode=self.previous.get(target_camera))
         row = dict(global_id=global_id, event_time=event_time, source_camera=self.source_camera,
                    target_camera=target_camera, bandwidth_source='configured_source_egress' if bandwidth_mbps is not None else 'unknown',
-                   decision=decision.as_dict(), monitoring_errors=errors, outcome='deferred', transmission=None)
+                   decision=decision.as_dict(), monitoring_errors=errors, outcome='deferred', transmission=None,
+                   readiness_source='resource_api' if live_readiness else 'caller',
+                   source_reid_calls=0, source_reid_ms=0.0)
+        def counted_extract(image):
+            row['source_reid_calls'] += 1
+            start = time.perf_counter()
+            try:
+                return extract_embedding(image)
+            finally:
+                row['source_reid_ms'] += (time.perf_counter() - start) * 1000
         if decision.mode == 'defer':
             self._record(row)
             return row
         try:
             result = dispatch_decision(decision, source_camera=self.source_camera, target_camera=target_camera,
                 global_id=global_id, event_time=event_time, peer_url=self.peers[target_camera], crop=crop,
-                cached_embedding=cached_embedding, extract_embedding=extract_embedding, send=self.send, quality=quality, ttl=ttl)
+                cached_embedding=cached_embedding, extract_embedding=counted_extract if extract_embedding is not None else None, send=self.send, quality=quality, ttl=ttl)
             row['transmission'] = result
             ack = result.get('response', {})
             if ack.get('accepted') is True and ack.get('event_id') == result.get('event_id') and ack.get('mode') == decision.mode and ack.get('camera') == target_camera:
