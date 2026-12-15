@@ -1,0 +1,14 @@
+{
+  "max_age_s": 5.0,
+  "low_bandwidth_enter_mbps": 5.0,
+  "low_bandwidth_exit_mbps": 7.0,
+  "jpeg_bandwidth_enter_mbps": 20.0,
+  "jpeg_bandwidth_exit_mbps": 15.0,
+  "source_cpu_enter_pct": 80.0,
+  "source_cpu_exit_pct": 65.0,
+  "source_queue_high": 3,
+  "receiver_cpu_max_pct": 50.0,
+  "receiver_memory_max_pct": 75.0,
+  "receiver_queue_max": 1,
+  "jpeg_probe_max_ms": 50.0
+}
