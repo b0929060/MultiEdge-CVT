@@ -27,3 +27,4 @@
 !scripts/smoke_test_reid_workload_compose.py
 !src/adaptive_api.py
 !scripts/smoke_test_adaptive_live_compose.py
+!scripts/tracking_rpc.py

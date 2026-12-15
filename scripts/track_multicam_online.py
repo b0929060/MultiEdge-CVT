@@ -66,7 +66,18 @@ parser.add_argument(
     type=int,
     default=5
 )
+parser.add_argument("--adaptive", action="store_true")
+parser.add_argument("--adaptive-target", choices=["both", "c006", "c009"], default="both")
+parser.add_argument("--adaptive-bandwidth-mbps", type=float, default=None)
+parser.add_argument("--adaptive-ttl", type=float, default=15.0)
+parser.add_argument("--adaptive-threshold", type=float, default=0.4)
 args = parser.parse_args()
+if args.adaptive:
+    import math
+    if args.adaptive_bandwidth_mbps is not None and (not math.isfinite(args.adaptive_bandwidth_mbps) or args.adaptive_bandwidth_mbps <= 0):
+        parser.error("adaptive bandwidth must be positive")
+    if not (0 < args.adaptive_ttl <= 3600 and -1 <= args.adaptive_threshold <= 1):
+        parser.error("invalid adaptive TTL or threshold")
 if args.display_fps <= 0:
     raise ValueError("display-fps must be positive")
 if args.reid_interval <= 0:
@@ -90,7 +101,7 @@ run_name = time.strftime("%Y%m%d_%H%M%S")
 
 OUTPUT = (
     ROOT / "results" /
-    "multicam_tracking" / run_name
+    ("adaptive_tracking" if args.adaptive else "multicam_tracking") / run_name
 )
 
 OUTPUT.mkdir(parents=True, exist_ok=True)
@@ -184,9 +195,15 @@ def stack_panels(panels, layout):
 # ==================================================
 
 streams = {}
-reid_model = VehicleReID(
-    ROOT / "models" / "vehicle_reid.onnx"
-)
+integration = None
+if args.adaptive:
+    from src.tracking_integration import TrackingIntegration
+    integration = TrackingIntegration(OUTPUT, args)
+    reid_model = None
+else:
+    reid_model = VehicleReID(
+        ROOT / "models" / "vehicle_reid.onnx"
+    )
 
 torch.cuda.reset_peak_memory_stats()
 
@@ -389,10 +406,9 @@ def process_frame(camera, stream):
                 bbox
             )
 
-            if cache.should_extract(
-                local_id,
-                index + 1
-            ):
+            if (integration.due(local_id, index + 1)
+                if integration is not None and camera == "c007"
+                else cache.should_extract(local_id, index + 1)) :
 
                 H, W = frame.shape[:2]
 
@@ -413,41 +429,47 @@ def process_frame(camera, stream):
                     and crop.shape[0] >= 30
                 ):
 
-                    reid_start = time.perf_counter()
+                    if integration is not None and camera == "c007":
+                        source_times = integration.source(local_id, index + 1, float(global_time), crop)
+                        stream["reid_count"] += len(source_times)
+                        stream["reid_times"].extend(source_times)
+                    else:
+                        reid_start = time.perf_counter()
 
-                    feature = reid_model.extract(
-                        crop
-                    )
+                        feature = (integration.extract(camera, crop)
+                                   if integration is not None else reid_model.extract(crop))
 
-                    reid_elapsed = (
-                        time.perf_counter()
-                        - reid_start
-                    )
+                        reid_elapsed = (
+                            time.perf_counter()
+                            - reid_start
+                        )
 
-                    cache.update(
-                        local_id,
-                        index + 1,
-                        feature
-                    )
-                    feature_events.append({
-                        "camera": camera,
-                        "local_id": int(local_id),
-                        "frame_id": index + 1,
-                        "global_time": float(global_time),
-                        "bbox": np.asarray(
-                            [x1, y1, x2, y2],
-                            dtype=np.float32
-                        ),
-                        "embedding": cache.get_embedding(
-                            local_id
-                        ).copy()
-                    })
+                        cache.update(
+                            local_id,
+                            index + 1,
+                            feature
+                        )
+                        feature_events.append({
+                            "camera": camera,
+                            "local_id": int(local_id),
+                            "frame_id": index + 1,
+                            "global_time": float(global_time),
+                            "bbox": np.asarray(
+                                [x1, y1, x2, y2],
+                                dtype=np.float32
+                            ),
+                            "embedding": cache.get_embedding(
+                                local_id
+                            ).copy()
+                        })
 
-                    stream["reid_count"] += 1
+                        stream["reid_count"] += 1
 
-                    stream["reid_times"].append(
-                        reid_elapsed
-                    )
+                        stream["reid_times"].append(
+                            reid_elapsed
+                        )
+                        if integration is not None:
+                            integration.match(camera, local_id, index + 1, float(global_time), cache.get_embedding(local_id))
 
             cx = (x1 + x2) / 2
             cy = (y1 + y2) / 2
@@ -722,6 +744,12 @@ finally:
     perf_file.close()
 
     cv2.destroyAllWindows()
+
+if integration is not None:
+    try:
+        integration.finish()
+    finally:
+        integration.close()
 
 
 # ==================================================
