@@ -1,0 +1,8 @@
+# Opt-in network emulation; use alongside docker-compose.yml.
+services:
+  edge-c007:
+    cap_add: [NET_ADMIN]
+  edge-c006:
+    cap_add: [NET_ADMIN]
+  edge-c009:
+    cap_add: [NET_ADMIN]

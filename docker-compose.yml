@@ -1,0 +1,33 @@
+x-edge: &edge
+  build:
+    context: .
+    dockerfile: Dockerfile
+  cpus: 1.0
+  mem_limit: 512m
+  networks: [edge-net]
+  restart: "no"
+  init: true
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+    interval: 5s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
+services:
+  edge-c007:
+    <<: *edge
+    command: ["--camera", "c007", "--port", "8000", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8007:8000"]
+  edge-c006:
+    <<: *edge
+    command: ["--camera", "c006", "--port", "8000", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8006:8000"]
+  edge-c009:
+    <<: *edge
+    command: ["--camera", "c009", "--port", "8000", "--host", "0.0.0.0"]
+    ports: ["127.0.0.1:8009:8000"]
+
+networks:
+  edge-net:
+    driver: bridge
