@@ -71,7 +71,10 @@ parser.add_argument("--adaptive-target", choices=["both", "c006", "c009"], defau
 parser.add_argument("--adaptive-bandwidth-mbps", type=float, default=None)
 parser.add_argument("--adaptive-ttl", type=float, default=15.0)
 parser.add_argument("--adaptive-threshold", type=float, default=0.4)
+parser.add_argument("--web-preview", action="store_true", help="Publish latest tracked camera frames for Dashboard (extra overhead)")
 args = parser.parse_args()
+if args.web_preview and not args.adaptive:
+    parser.error("--web-preview requires --adaptive")
 if args.adaptive:
     import math
     if args.adaptive_bandwidth_mbps is not None and (not math.isfinite(args.adaptive_bandwidth_mbps) or args.adaptive_bandwidth_mbps <= 0):
@@ -497,6 +500,11 @@ def process_frame(camera, stream):
                 cx, cy,
                 bx, by
             ])
+
+    if integration is not None and args.web_preview:
+        has_ids = boxes is not None and boxes.id is not None
+        integration.preview_frame(camera, index + 1, float(global_time), frame,
+                                  ids if has_ids else (), bboxes if has_ids else ())
 
     perf_writer.writerow([
         camera,

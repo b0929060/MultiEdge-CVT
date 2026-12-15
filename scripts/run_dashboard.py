@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import re
+import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -93,6 +94,27 @@ def run_details(root, name):
     except OSError: pass
     return dict(id=name,status='complete' if summary is not None else 'partial' if settings or total or (log.is_file() and log.stat().st_size>0) else 'empty',summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
 
+def preview_details(root, name):
+    if not RUN_RE.fullmatch(name): raise ValueError('invalid run ID')
+    p=root/name
+    if not p.is_dir() or p.is_symlink() or p.resolve().parent!=root.resolve(): raise FileNotFoundError('run not found')
+    folder=p/'preview'
+    if folder.is_symlink() or folder.resolve().parent!=p.resolve(): raise ValueError('invalid preview directory')
+    def snapshot(filename):
+        f=folder/filename
+        if f.is_symlink(): return None
+        obj=read_json(f)
+        if not isinstance(obj,dict): return None
+        at=obj.get('at')
+        obj['age_s']=max(0,time.time()-at) if isinstance(at,(int,float)) else None
+        return obj
+    frames={}
+    for c in PORTS:
+        row=snapshot(c+'.json')
+        if row and row.get('camera')==c and isinstance(row.get('jpeg_b64'),str): frames[c]=row
+    return {'id':name,'frames':frames,'event':snapshot('event.json'),
+            'complete':isinstance(read_json(p/'adaptive_summary.json'),dict)}
+
 def make_handler(root, static, control=None):
     control = control or Controller(ROOT)
     class Handler(BaseHTTPRequestHandler):
@@ -104,13 +126,14 @@ def make_handler(root, static, control=None):
             host=self.headers.get('Host','').split(':')[0]
             if host not in ('127.0.0.1','localhost'): return self.reply(403,{'error':'local access only'})
             u=urlsplit(self.path)
-            assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/control.js':('control.js','text/javascript; charset=utf-8')}
+            assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/control.js':('control.js','text/javascript; charset=utf-8'),'/preview.js':('preview.js','text/javascript; charset=utf-8')}
             try:
                 if u.path in assets:
                     name,kind=assets[u.path]; return self.reply(200,(static/name).read_bytes(),kind)
                 if u.path=='/api/resources': return self.reply(200,{'at':datetime.now(timezone.utc).isoformat(),'nodes':resources()})
                 if u.path=='/api/control/status': return self.reply(200,control.status())
                 if u.path=='/api/runs': return self.reply(200,{'runs':run_list(root)})
+                if u.path=='/api/preview': return self.reply(200,preview_details(root,parse_qs(u.query).get('id',[''])[0]))
                 if u.path=='/api/run': return self.reply(200,run_details(root,parse_qs(u.query).get('id',[''])[0]))
                 return self.reply(404,{'error':'not found'})
             except (ValueError,FileNotFoundError) as e: return self.reply(400,{'error':str(e)})

@@ -120,6 +120,7 @@ class TrackingIntegration:
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
+        self.preview = None
         self.created_output = False
         try:
             if (self.output/'adaptive_tracking.jsonl').exists():
@@ -134,10 +135,14 @@ class TrackingIntegration:
             self.output.mkdir(parents=True,exist_ok=True)
             self.log = (self.output/'adaptive_tracking.jsonl').open('x',encoding='utf-8')
             self.started = time.perf_counter()  # excludes startup warm-up/reset
+            if getattr(args,'web_preview',False):
+                from src.tracking_preview import TrackingPreview
+                try: self.preview = TrackingPreview(self.output,self.run_id)
+                except OSError as exc: print(f'[Preview] disabled: {exc}',flush=True)
             self.record('run_start',targets=list(self.targets),bandwidth_mbps=args.adaptive_bandwidth_mbps,
                         ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
                         start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
-                        timing_scope='after_preflight')
+                        timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)))
         except BaseException:
             self.close()
             if self.created_output:
@@ -152,6 +157,9 @@ class TrackingIntegration:
     def call(self,c,path,body=None): return self.relays[c].call(path,body)
     def record(self,kind,**row):
         self.log.write(json.dumps({'kind':kind,**row},allow_nan=False)+'\n'); self.log.flush()
+        if self.preview is not None: self.preview.record(kind,row)
+    def preview_frame(self,*args):
+        if self.preview is not None: self.preview.frame(*args)
     def due(self,local_id,frame_id):
         return frame_id-self.last.get(local_id,-10**12)>=self.args.reid_interval
     def source(self,local_id,frame_id,event_time,crop):

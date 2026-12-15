@@ -11,7 +11,7 @@
  by('net-form').addEventListener('submit',e=>{e.preventDefault();perform(()=>network('set'));});
  by('ctl-show').addEventListener('click',()=>perform(()=>network('show')));
  by('ctl-clear').addEventListener('click',()=>perform(()=>network('clear')));
- by('track-form').addEventListener('submit',e=>{e.preventDefault();perform(async()=>display(await call('start',{start:num('ctl-start'),end:num('ctl-end'),interval:num('ctl-interval'),target:value('ctl-target'),benchmark:by('ctl-bench').checked})));});
+ by('track-form').addEventListener('submit',e=>{e.preventDefault();perform(async()=>display(await call('start',{start:num('ctl-start'),end:num('ctl-end'),interval:num('ctl-interval'),target:value('ctl-target'),benchmark:by('ctl-bench').checked,web_preview:by('ctl-preview').checked})));});
  by('ctl-stop').addEventListener('click',()=>perform(async()=>{display(await call('stop',{}));}));
  async function poll(){try{if(!busy)display(await call('status'));}catch(e){message('狀態讀取失敗：'+e.message,true);}finally{setTimeout(poll,2000);}}
  poll();
