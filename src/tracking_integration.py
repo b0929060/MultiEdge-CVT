@@ -135,6 +135,15 @@ class TrackingIntegration:
         if reuse_setting not in ('0', '1'):
             raise ValueError(f'{ENV} must be 0 or 1')
         self.source_reuse_enabled = reuse_setting == '1'
+        self.predictive = None
+        self.predictive_dispatch = None
+        schedule = getattr(args, 'handoff_schedule', 'fixed')
+        if schedule not in ('fixed', 'shadow', 'predictive'):
+            raise ValueError('invalid handoff schedule')
+        if schedule in ('shadow', 'predictive'):
+            from src.predictive_handoff import PredictiveShadow
+            self.predictive = PredictiveShadow(args, self.targets)
+        self.schedule_metadata = (self.predictive.metadata() if self.predictive else {'mode':'fixed'})
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
@@ -165,7 +174,7 @@ class TrackingIntegration:
                         ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
                         start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
                         timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)),
-                        camera_selection=self.selection_metadata, camera_context=getattr(args,'camera_context',None),
+                        handoff_schedule=self.schedule_metadata, camera_selection=self.selection_metadata, camera_context=getattr(args,'camera_context',None),
                         reid_interval=args.reid_interval, reid_history=getattr(args,'reid_history',None),
                         imgsz=getattr(args,'imgsz',None), conf=getattr(args,'conf',None))
         except BaseException:
@@ -190,6 +199,24 @@ class TrackingIntegration:
     def observe_source(self,local_id,frame_id,bbox,width,height):
         if self.selector is not None:
             self.selector.observe(local_id,frame_id,bbox,width,height)
+    def observe_predictive(self,local_id,frame_id,event_time,bbox,width,height,crop_valid):
+        if self.predictive is None: return
+        if self.predictive_dispatch is not None:
+            raise RuntimeError('previous predictive gate was not dispatched')
+        candidates=list(self.targets)
+        if self.selection_metadata['mode']=='active':
+            from src.active_camera_selection import active_dispatch
+            candidates=active_dispatch(self.selector.decide(local_id,frame_id,event_time,self.targets), self.targets)
+        row=self.predictive.observe(local_id,frame_id,event_time,bbox,width,height,crop_valid,
+                                    self.due(local_id,frame_id),candidates)
+        if row['actual_gate']:
+            self.predictive_dispatch = (local_id, frame_id, event_time, tuple(row['candidate_targets']))
+        self.record('predictive_handoff',camera='c007',**row)
+        self.counts['schedule_evaluated']+=1
+        self.counts['schedule_'+row['decision']]+=1
+        self.counts['schedule_recommended_gate' if self.predictive.active else 'schedule_virtual_gate']+=int(row['recommended_gate'])
+        self.counts['schedule_actual_gate']+=int(row['actual_gate'])
+        return row['actual_gate']
     def source(self,local_id,frame_id,event_time,crop):
         shadow = (self.selector.decide(local_id,frame_id,event_time,self.targets)
                   if self.selector is not None else None)
@@ -202,6 +229,8 @@ class TrackingIntegration:
             shadow['attempted_targets'] = []
             shadow['transmitted_targets'] = []
             shadow['accepted_targets'] = []
+        if self.predictive is not None and self.predictive_dispatch != (local_id, frame_id, event_time, tuple(dispatch)):
+            raise RuntimeError('predictive gate/target mismatch before dispatch; no delivery attempted')
         self.last[local_id]=frame_id # independent scheduling, not a fabricated feature cache
         body=png_body(crop)
         reuse_group = uuid.uuid4().hex if self.source_reuse_enabled else None
@@ -213,12 +242,14 @@ class TrackingIntegration:
             row=self.call('c007','/handoff/adaptive',dict(body,target_camera=target,
                 global_id=f'{self.run_id}-c007-{local_id}',event_time=event_time,
                 bandwidth_mbps=self.args.adaptive_bandwidth_mbps,ttl=self.args.adaptive_ttl))
-            mode=row['decision']['mode']; outcome=row['outcome']; calls=row['source_reid_calls']
+            mode=row['decision']['mode']; outcome=row['outcome']
+            calls, hits = validate_accounting(row, self.source_reuse_enabled, reuse_group)
+            if self.predictive is not None:
+                self.predictive.feedback(local_id,frame_id,event_time,target,row)
             if shadow is not None:
                 shadow['attempted_targets'].append(target)
                 if row.get('transmission') is not None: shadow['transmitted_targets'].append(target)
                 if outcome == 'accepted': shadow['accepted_targets'].append(target)
-            calls, hits = validate_accounting(row, self.source_reuse_enabled, reuse_group)
             self.counts['source_embedding_reuse_hits'] += hits
             if calls: times.append(float(row['source_reid_ms'])/1000)
             self.counts['handoff_attempts']+=1; self.counts['mode_'+mode]+=1; self.counts['outcome_'+outcome]+=1
@@ -228,6 +259,7 @@ class TrackingIntegration:
         if shadow is not None:
             self.record('camera_selection',camera='c007',local_id=local_id,frame_id=frame_id,
                         global_time=event_time,**shadow)
+        self.predictive_dispatch = None
         return times
     def extract(self,c,crop):
         reply=self.call(c,'/reid/local',png_body(crop))
@@ -252,6 +284,8 @@ class TrackingIntegration:
             except Exception: pass
         if self.log is not None: self.log.close()
     def finish(self):
+        if self.predictive_dispatch is not None:
+            raise RuntimeError('unfinished predictive dispatch')
         # Snapshot before closing the relays. Existing matches are predictions, not GT accuracy.
         identities=[]
         for c in self.targets: identities.extend(self.call(c,'/identities'))
@@ -261,7 +295,7 @@ class TrackingIntegration:
         summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started,timing_scope="after_preflight")
         summary.update(source_reuse_enabled=self.source_reuse_enabled,
                         source_embedding_reuse_hits=self.counts['source_embedding_reuse_hits'],
-                        camera_selection=self.selection_metadata,
+                        handoff_schedule=self.schedule_metadata, camera_selection=self.selection_metadata,
                        camera_context=getattr(self.args,'camera_context',None),
                        reid_interval=self.args.reid_interval, reid_history=getattr(self.args,'reid_history',None),
                        adaptive_ttl=self.args.adaptive_ttl, adaptive_threshold=self.args.adaptive_threshold,

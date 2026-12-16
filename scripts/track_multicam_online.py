@@ -74,7 +74,13 @@ parser.add_argument("--adaptive-threshold", type=float, default=0.4)
 parser.add_argument("--web-preview", action="store_true", help="Publish latest tracked camera frames for Dashboard (extra overhead)")
 parser.add_argument("--camera-selection", choices=["broadcast", "shadow", "active"], default="broadcast")
 parser.add_argument("--camera-model", type=Path, default=ROOT / "results/spatiotemporal/S02_train_000_130_official/camera_model.json")
+parser.add_argument("--handoff-schedule", choices=["fixed", "shadow", "predictive"], default="fixed")
+parser.add_argument("--predictive-policy", choices=["v1", "v2"], default="v1")
 args = parser.parse_args()
+if args.predictive_policy == "v2" and args.handoff_schedule == "fixed":
+    parser.error("--predictive-policy v2 requires shadow or predictive schedule")
+if args.handoff_schedule != "fixed" and not args.adaptive:
+    parser.error("--handoff-schedule shadow/predictive requires --adaptive")
 if args.camera_selection != "broadcast" and not args.adaptive:
     parser.error("--camera-selection shadow/active requires --adaptive")
 if args.web_preview and not args.adaptive:
@@ -403,6 +409,8 @@ def process_frame(camera, stream):
     stream["processed"] += 1
     stream["times"].append(elapsed)
 
+    if integration is not None and camera == "c007" and integration.predictive is not None:
+        integration.predictive.expire(float(global_time))
     boxes = result.boxes
     tracked_objects = 0
 
@@ -424,6 +432,20 @@ def process_frame(camera, stream):
 
             if integration is not None and camera == "c007" and args.camera_selection != "broadcast":
                 integration.observe_source(local_id, index + 1, bbox, frame.shape[1], frame.shape[0])
+            source_gate = None
+            if integration is not None and camera == "c007" and integration.predictive is not None:
+                H, W = frame.shape[:2]
+                # Same integer clipping and minimum dimensions as the actual crop gate.
+                try:
+                    l, t = max(0, int(x1)), max(0, int(y1))
+                    r, b = min(W, int(x2)), min(H, int(y2))
+                    # Match NumPy slicing even for out-of-frame boxes.
+                    valid = len(range(*slice(l,r).indices(W))) >= 40 and len(range(*slice(t,b).indices(H))) >= 30
+                except (ValueError, OverflowError):
+                    valid = False
+                observed_gate = integration.observe_predictive(local_id,index+1,float(global_time),bbox,W,H,valid)
+                if args.handoff_schedule == "predictive":
+                    source_gate = observed_gate
             cache = stream["feature_cache"]
 
             cache.observe(
@@ -432,7 +454,7 @@ def process_frame(camera, stream):
                 bbox
             )
 
-            if (integration.due(local_id, index + 1)
+            if ((integration.due(local_id, index + 1) if source_gate is None else source_gate)
                 if integration is not None and camera == "c007"
                 else cache.should_extract(local_id, index + 1)) :
 
