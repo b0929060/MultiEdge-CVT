@@ -4,6 +4,7 @@ Bandwidth is supplied by experiment controller, never inferred from RTT.
 from __future__ import annotations
 
 from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
+from src.resource_snapshot_cache import SourceResourceCache, resource_handoff
 import json
 import math
 from pathlib import Path
@@ -25,6 +26,7 @@ class AdaptiveRuntime:
         self.send = send
         self.previous = {}
         self.opener = build_opener(ProxyHandler({}))
+        self.resource_cache = SourceResourceCache()
 
     @edge_timed('resource_fetch')
     def _fetch(self, url, camera):
@@ -45,6 +47,7 @@ class AdaptiveRuntime:
                 f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n')
 
     @edge_timed('runtime_handoff')
+    @resource_handoff
     def handoff(self, target_camera, global_id, event_time, *, bandwidth_mbps=None,
                 crop=None, cached_embedding=None, extract_embedding=None,
                 receiver_reid_ready=False, require_float32=False, quality=75, ttl=15.0,
@@ -59,7 +62,7 @@ class AdaptiveRuntime:
             source_ready = receiver_reid_ready = False
         errors = []
         try:
-            local = self._fetch(self.source_url, self.source_camera)
+            local = self.resource_cache.fetch_source(self._fetch, self.source_url, self.source_camera, target_camera, self.config.max_age_s)
             source = local['process']
             if live_readiness:
                 source_ready = extract_embedding is not None and (local.get('reid') or {}).get('model_ready') is True
@@ -69,7 +72,7 @@ class AdaptiveRuntime:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             errors.append('source: ' + str(exc))
         try:
-            remote = self._fetch(self.peers[target_camera], target_camera)
+            remote = self.resource_cache.fetch_receiver(self._fetch, self.peers[target_camera], target_camera)
             receiver = remote['process']
             if live_readiness:
                 receiver_reid_ready = (remote.get('reid') or {}).get('model_ready') is True
@@ -93,6 +96,7 @@ class AdaptiveRuntime:
                    source_reid_calls=0, source_reid_ms=0.0,
                     source_reuse_enabled=reuse_embedding is not None, source_reuse_group=reuse_group,
                     source_embedding_reuse_hits=0)
+        row["resource_cache"] = self.resource_cache.audit()
         def counted_extract(image):
             row['source_reid_calls'] += 1
             start = time.perf_counter()

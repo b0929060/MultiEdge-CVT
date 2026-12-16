@@ -8,6 +8,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from analyze_performance import analyze, stats, require, read_json, read_log, number
 from src.fixed_gt_opportunities import evaluate_fixed, load, sha
+from src.resource_snapshot_cache import summarize_handoffs
 CAMERAS=('c007','c006','c009')
 
 
@@ -33,6 +34,9 @@ def event_keys(run):
 
 def read_edge(run,p):
     d=run/'edge_timing';m=read_json(d/'manifest.json');require(m['schema']==1 and m['completed'] is True and m['run']==run.name,'manifest mismatch')
+    log=run/'adaptive_tracking.jsonl'
+    cache=summarize_handoffs(read_log(log),allow_legacy=True) if log.is_file() else None
+    fetch_hist=Counter()
     rows=defaultdict(list); samples=defaultdict(list); ex=defaultdict(list); errs=Counter();ids=set();count_by=Counter();leaf_by=Counter(); totals={}
     for c in CAMERAS:
         for r in read_log(d/(c+'.jsonl')):
@@ -43,6 +47,8 @@ def read_edge(run,p):
             wall=number(r['total_ms']);require(number(r['response_start_ms'])<=wall,'invalid response boundary')
             count_by[c,ep]+=1;rows[c,ep].append(wall)
             roots=0
+            if c=="c007" and ep=="/handoff/adaptive":
+                fetch_hist[sum(s["path"].split(" > ")[-1]=="resource_fetch" for s in r["spans"])]+=1
             for s in r['spans']:
                 path=s['path'];v=number(s['inclusive_ms']);x=number(s['exclusive_ms']);require(x<=v and v<=wall+0.01,'invalid span duration')
                 require(not s['error'],'span error');k=(c,ep,path);samples[k].append(v);ex[k].append(x);leaf_by[c,ep,path.split(' > ')[-1]]+=1
@@ -50,6 +56,9 @@ def read_edge(run,p):
             require(roots<=wall+0.01,'overlapping root spans')
             k=(c,ep,'ASGI_unattributed');samples[k].append(max(0,wall-roots));ex[k].append(max(0,wall-roots))
     s=p['metadata'];require(s['source_reuse_enabled'] is True,'requires reuse ON');require(s['mode_float32']==s['handoff_attempts'] and s['outcome_accepted']==s['handoff_attempts'],'this acceptance run requires all accepted Float32; inspect mode changes')
+    hits=cache['hits'] if cache is not None else 0
+    if cache is not None:require(cache['handoffs']==s['handoff_attempts'],'resource cache handoff count mismatch')
+    require(fetch_hist==Counter({n:v for n,v in ((1,hits),(2,s['handoff_attempts']-hits)) if v}),'per-request resource fetch histogram mismatch')
     for c in CAMERAS:
         target=p['matches'].get(c,{}).get('attempts',0);tx=p['route_counts'].get(c,{}).get('transmissions',0)
         expected={'/reid/local':target,'/match':target,'/handoff/multi':tx,'/handoff/adaptive':s['handoff_attempts'] if c=='c007' else 0}
@@ -59,7 +68,7 @@ def read_edge(run,p):
                 require(leaf_by[c,ep,label]==n,f'{c} {ep} {label} count mismatch')
             require(leaf_by[c,ep,'model_load']==0,'cold model inside timed requests')
         if c=='c007':
-            for label,n in [('runtime_handoff',s['handoff_attempts']),('resource_fetch',2*s['handoff_attempts']),('policy_decision',s['handoff_attempts']),('reuse_prepare',s['handoff_attempts']),('reuse_provider',s['handoff_attempts']),('dispatch',s['handoff_attempts'])]:
+            for label,n in [('runtime_handoff',s['handoff_attempts']),('resource_fetch',2*s['handoff_attempts']-hits),('policy_decision',s['handoff_attempts']),('reuse_prepare',s['handoff_attempts']),('reuse_provider',s['handoff_attempts']),('dispatch',s['handoff_attempts'])]:
                 require(leaf_by[c,'/handoff/adaptive',label]==n,f'{label} count mismatch')
     require(sum(count_by[c,'/reid/local'] for c in CAMERAS)==s['target_local_reid_calls'],'target local count differs from tracking summary')
     # Match Host RPC paths to server scopes by camera/endpoint and count, not cross-host timestamps.

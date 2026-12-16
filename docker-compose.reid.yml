@@ -3,6 +3,7 @@ x-reid: &reid
   environment:
     MULTIEDGE_REID_MODEL: /app/models/vehicle_reid.onnx
     MULTIEDGE_OV_PROFILE: "${MULTIEDGE_OV_PROFILE:-auto}"
+    MULTIEDGE_RESOURCE_CACHE: "${MULTIEDGE_RESOURCE_CACHE:-0}"
     MULTIEDGE_OV_REPORT: /tmp/multiedge_ov_compiled.json
   volumes:
     - type: bind
