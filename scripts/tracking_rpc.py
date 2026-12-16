@@ -5,7 +5,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError
 
 PATHS = {'/health': 'GET', '/resources': 'GET', '/identities': 'GET',
-         '/reset': 'POST', '/reid/local': 'POST', '/handoff/adaptive': 'POST', '/match': 'POST'}
+         '/handoff/reuse-capability': 'GET', '/reset': 'POST', '/reid/local': 'POST', '/handoff/adaptive': 'POST', '/match': 'POST'}
 
 def serve():
     opener = build_opener(ProxyHandler({}))

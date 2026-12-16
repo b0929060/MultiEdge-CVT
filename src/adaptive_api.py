@@ -14,6 +14,7 @@ import numpy as np
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 from src.adaptive_runtime import AdaptiveRuntime
+from src.source_embedding_reuse import GroupEmbedding, PROTOCOL
 from src.sharing_policy import PolicyConfig
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,7 @@ class LocalCrop(BaseModel):
 
 class AdaptiveRequest(LocalCrop):
     target_camera: str
+    reuse_group: str | None = Field(default=None, min_length=32, max_length=32)
     global_id: str = Field(min_length=1, max_length=128)
     event_time: float
     bandwidth_mbps: float | None = None
@@ -65,6 +67,11 @@ def install_adaptive_api(app, camera, worker, port=8000, *, runtime=None):
             log_path=os.getenv('EDGE_ADAPTIVE_LOG', '/tmp/adaptive_live_decisions.jsonl'))
     # Persistent per-peer history; serialize policy decisions and JSONL writes.
     lock = threading.Lock()
+    reuse = GroupEmbedding()
+    @app.get('/handoff/reuse-capability')
+    def reuse_capability(request: Request):
+        require_loopback(request)
+        return {'camera': camera, 'protocol': PROTOCOL}
 
     @app.post('/reid/local')
     def local_reid(msg: LocalCrop, request: Request):
@@ -89,9 +96,19 @@ def install_adaptive_api(app, camera, worker, port=8000, *, runtime=None):
         # No source extraction prior to policy decision.
         try:
             with lock:
-                return runtime.handoff(msg.target_camera,msg.global_id,msg.event_time,
-                    bandwidth_mbps=msg.bandwidth_mbps,crop=crop,extract_embedding=worker.extract,
-                    live_readiness=True,quality=msg.quality,ttl=msg.ttl)
+                try:
+                    provider = reuse.prepare(msg.reuse_group, msg.global_id, msg.event_time,
+                        msg.png_b64, msg.target_camera, lambda: worker.engine.model)
+                    row = runtime.handoff(msg.target_camera,msg.global_id,msg.event_time,
+                        bandwidth_mbps=msg.bandwidth_mbps,crop=crop,extract_embedding=worker.extract,
+                        live_readiness=True,quality=msg.quality,ttl=msg.ttl,
+                        reuse_embedding=provider,reuse_group=msg.reuse_group)
+                    if row['outcome'] not in ('accepted', 'deferred'):
+                        reuse.clear()
+                    return row
+                except BaseException:
+                    reuse.clear()
+                    raise
         except Exception as exc:
             raise HTTPException(502,'Adaptive handoff failed or delivery unknown; inspect decision log, do not blindly retry') from exc
     return runtime

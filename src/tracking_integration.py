@@ -5,6 +5,7 @@ import base64
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -14,6 +15,7 @@ import uuid
 from collections import Counter
 import cv2
 import numpy as np
+from src.source_embedding_reuse import ENV, PROTOCOL, validate_accounting
 
 CAMERAS = ('c007', 'c006', 'c009')
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +131,10 @@ class TrackingIntegration:
             self.selection_metadata["mode"] = selection_mode
             if self.selector.error:
                 print(f"[{selection_mode}] broadcast fallback:", self.selector.error, flush=True)
+        reuse_setting = os.environ.get(ENV, '0')
+        if reuse_setting not in ('0', '1'):
+            raise ValueError(f'{ENV} must be 0 or 1')
+        self.source_reuse_enabled = reuse_setting == '1'
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
@@ -141,6 +147,10 @@ class TrackingIntegration:
                 try: self.relays[c] = relay_factory(c)
                 except Exception as exc: raise RuntimeError(f'{c}: could not start Docker relay: {exc}') from exc
             preflight(self.relays)
+            if self.source_reuse_enabled:
+                capability = self.call('c007', '/handoff/reuse-capability')
+                if capability != {'camera': 'c007', 'protocol': PROTOCOL}:
+                    raise RuntimeError('source reuse capability mismatch; rebuild Edge image')
             # Dedicated experiment environment only. Reset only after all models pass preflight.
             for c in CAMERAS: self.call(c,'/reset',{})
             self.created_output = not self.output.exists()
@@ -151,7 +161,7 @@ class TrackingIntegration:
                 from src.tracking_preview import TrackingPreview
                 try: self.preview = TrackingPreview(self.output,self.run_id)
                 except OSError as exc: print(f'[Preview] disabled: {exc}',flush=True)
-            self.record('run_start',targets=list(self.targets),bandwidth_mbps=args.adaptive_bandwidth_mbps,
+            self.record('run_start',source_reuse_enabled=self.source_reuse_enabled,targets=list(self.targets),bandwidth_mbps=args.adaptive_bandwidth_mbps,
                         ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
                         start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
                         timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)),
@@ -194,6 +204,9 @@ class TrackingIntegration:
             shadow['accepted_targets'] = []
         self.last[local_id]=frame_id # independent scheduling, not a fabricated feature cache
         body=png_body(crop)
+        reuse_group = uuid.uuid4().hex if self.source_reuse_enabled else None
+        if reuse_group is not None:
+            body['reuse_group'] = reuse_group
         times=[]
         for target in dispatch:
             start=time.perf_counter()
@@ -205,9 +218,8 @@ class TrackingIntegration:
                 shadow['attempted_targets'].append(target)
                 if row.get('transmission') is not None: shadow['transmitted_targets'].append(target)
                 if outcome == 'accepted': shadow['accepted_targets'].append(target)
-            if calls not in (0,1) or (mode=='jpeg' and calls!=0): raise RuntimeError('invalid source Re-ID count')
-            if outcome=='accepted' and (mode not in ('float32','int8','jpeg') or calls!=(0 if mode=='jpeg' else 1)):
-                raise RuntimeError('unexpected accepted decision')
+            calls, hits = validate_accounting(row, self.source_reuse_enabled, reuse_group)
+            self.counts['source_embedding_reuse_hits'] += hits
             if calls: times.append(float(row['source_reid_ms'])/1000)
             self.counts['handoff_attempts']+=1; self.counts['mode_'+mode]+=1; self.counts['outcome_'+outcome]+=1
             self.counts['source_reid_calls']+=calls
@@ -247,7 +259,9 @@ class TrackingIntegration:
             fields=['camera','local_id','global_id','source_camera','event_id','similarity','assigned_time']
             writer=csv.DictWriter(f,fieldnames=fields,extrasaction='ignore'); writer.writeheader(); writer.writerows(identities)
         summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started,timing_scope="after_preflight")
-        summary.update(camera_selection=self.selection_metadata,
+        summary.update(source_reuse_enabled=self.source_reuse_enabled,
+                        source_embedding_reuse_hits=self.counts['source_embedding_reuse_hits'],
+                        camera_selection=self.selection_metadata,
                        camera_context=getattr(self.args,'camera_context',None),
                        reid_interval=self.args.reid_interval, reid_history=getattr(self.args,'reid_history',None),
                        adaptive_ttl=self.args.adaptive_ttl, adaptive_threshold=self.args.adaptive_threshold,
