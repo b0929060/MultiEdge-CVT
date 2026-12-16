@@ -72,11 +72,11 @@ parser.add_argument("--adaptive-bandwidth-mbps", type=float, default=None)
 parser.add_argument("--adaptive-ttl", type=float, default=15.0)
 parser.add_argument("--adaptive-threshold", type=float, default=0.4)
 parser.add_argument("--web-preview", action="store_true", help="Publish latest tracked camera frames for Dashboard (extra overhead)")
-parser.add_argument("--camera-selection", choices=["broadcast", "shadow"], default="broadcast")
+parser.add_argument("--camera-selection", choices=["broadcast", "shadow", "active"], default="broadcast")
 parser.add_argument("--camera-model", type=Path, default=ROOT / "results/spatiotemporal/S02_train_000_130_official/camera_model.json")
 args = parser.parse_args()
-if args.camera_selection == "shadow" and not args.adaptive:
-    parser.error("--camera-selection shadow requires --adaptive")
+if args.camera_selection != "broadcast" and not args.adaptive:
+    parser.error("--camera-selection shadow/active requires --adaptive")
 if args.web_preview and not args.adaptive:
     parser.error("--web-preview requires --adaptive")
 if args.adaptive:
@@ -422,7 +422,7 @@ def process_frame(camera, stream):
             x1, y1, x2, y2 = map(float, bbox)
             local_id = int(local_id)
 
-            if integration is not None and camera == "c007" and args.camera_selection == "shadow":
+            if integration is not None and camera == "c007" and args.camera_selection != "broadcast":
                 integration.observe_source(local_id, index + 1, bbox, frame.shape[1], frame.shape[0])
             cache = stream["feature_cache"]
 

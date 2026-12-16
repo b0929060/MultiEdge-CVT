@@ -119,12 +119,16 @@ class TrackingIntegration:
         self.targets = ('c006','c009') if args.adaptive_target=='both' else (args.adaptive_target,)
         self.selector = None
         self.selection_metadata = {"mode": "broadcast"}
-        if getattr(args, "camera_selection", "broadcast") == "shadow":
+        selection_mode = getattr(args, "camera_selection", "broadcast")
+        if selection_mode not in ("broadcast", "shadow", "active"):
+            raise ValueError("invalid camera selection mode")
+        if selection_mode != "broadcast":
             from src.camera_selection import ShadowSelector
             self.selector = ShadowSelector(args.camera_model, args.camera_context)
             self.selection_metadata = self.selector.metadata()
+            self.selection_metadata["mode"] = selection_mode
             if self.selector.error:
-                print("[Shadow] broadcast fallback:", self.selector.error, flush=True)
+                print(f"[{selection_mode}] broadcast fallback:", self.selector.error, flush=True)
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
@@ -179,14 +183,19 @@ class TrackingIntegration:
     def source(self,local_id,frame_id,event_time,crop):
         shadow = (self.selector.decide(local_id,frame_id,event_time,self.targets)
                   if self.selector is not None else None)
+        dispatch = list(self.targets)
         if shadow is not None:
+            if self.selection_metadata["mode"] == "active":
+                from src.active_camera_selection import active_dispatch
+                dispatch = active_dispatch(shadow, self.targets)
+            shadow["actual_targets"] = dispatch.copy()
             shadow['attempted_targets'] = []
             shadow['transmitted_targets'] = []
             shadow['accepted_targets'] = []
         self.last[local_id]=frame_id # independent scheduling, not a fabricated feature cache
         body=png_body(crop)
         times=[]
-        for target in self.targets:
+        for target in dispatch:
             start=time.perf_counter()
             row=self.call('c007','/handoff/adaptive',dict(body,target_camera=target,
                 global_id=f'{self.run_id}-c007-{local_id}',event_time=event_time,
