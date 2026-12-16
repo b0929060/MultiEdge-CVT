@@ -61,6 +61,8 @@ class SelectionView:
         self.fallback = Counter()
         self.recommendations = Counter()
         self.recent = deque(maxlen=20)
+        self.recent_narrowed = deque(maxlen=20)
+        self.recent_fallback = deque(maxlen=20)
         self.invalid = 0
         self.seen = set()
         self.legacy = True
@@ -125,7 +127,10 @@ class SelectionView:
                 self.counts['potential_body_bytes'] += size or 0
                 self.by[c]['potential_skips'] += 1
                 self.by[c]['potential_body_bytes'] += size or 0
-        self.recent.append({k: row.get(k) for k in ('global_time','frame_id','local_id','candidate_targets','recommended_targets','actual_targets','attempted_targets','transmitted_targets','accepted_targets','excluded_targets','reason','fallback_reason','current_zone','tail_zone_proxy','direction','exit_proxy','evidence')})
+        item = {k: row.get(k) for k in ('global_time','frame_id','local_id','candidate_targets','recommended_targets','actual_targets','attempted_targets','transmitted_targets','accepted_targets','excluded_targets','reason','fallback_reason','current_zone','tail_zone_proxy','direction','exit_proxy','evidence')}
+        self.recent.append(item)
+        if excluded: self.recent_narrowed.append(item)
+        if fallback: self.recent_fallback.append(item)
 
     def finish(self, summary=None, log_available=True, malformed=0):
         summary = summary or {}
@@ -146,5 +151,7 @@ class SelectionView:
         return {'mode':mode,'model':meta,'context':context,'counts':c,
                 'per_target':{k:dict(v) for k,v in self.by.items()} if log_available else {},
                 'fallback_reasons':dict(self.fallback),'recommendations':dict(self.recommendations),
-                'recent':list(reversed(self.recent)),'warnings':warnings,'log_available':log_available,
+                'recent':list(reversed(self.recent)),
+                'recent_narrowed':list(reversed(self.recent_narrowed)),
+                'recent_fallback':list(reversed(self.recent_fallback)),'warnings':warnings,'log_available':log_available,
                 'complete_groups': not self.pending and not self.invalid and not malformed and log_available}

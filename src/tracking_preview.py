@@ -1,5 +1,7 @@
 """Optional, bounded latest-frame snapshots; not part of matching or timing metrics."""
 import base64
+import os
+import re
 import json
 import time
 from pathlib import Path
@@ -17,7 +19,31 @@ class TrackingPreview:
         self.interval = 1 / fps
         self.seq = 0
         self.last_warning = {}
-
+        self.publish_dashboard_run(output)
+    def publish_dashboard_run(self, output):
+        # An explicit job token is inherited only from the Dashboard controller.
+        job = os.environ.get('MULTIEDGE_DASHBOARD_PREVIEW_JOB', '')
+        if not job:
+            return
+        path = Path(output).resolve()
+        if (not re.fullmatch(r'[0-9]{8}_[0-9]{6}_[0-9a-f]{8}', job)
+                or not re.fullmatch(r'[0-9]{8}_[0-9]{6}', path.name)
+                or path.parent.name != 'adaptive_tracking'):
+            self.warn('job binding', ValueError('invalid preview job or run ID'))
+            return
+        folder = path.parent.parent / 'dashboard_control'
+        marker = folder / (job + '.preview-run')
+        tmp = marker.with_suffix('.preview-run.tmp')
+        try:
+            if not folder.is_dir() or folder.is_symlink():
+                raise OSError('dashboard control directory unavailable')
+            tmp.write_text(path.name + '\n', encoding='ascii')
+            tmp.replace(marker)
+        except OSError as exc:
+            self.warn('job binding', exc)
+        finally:
+            try: tmp.unlink(missing_ok=True)
+            except OSError: pass
     def write(self, name, data):
         path = self.folder / name
         tmp = path.with_suffix('.tmp')

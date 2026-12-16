@@ -119,6 +119,20 @@ def preview_details(root, name):
     return {'id':name,'frames':frames,'event':snapshot('event.json'),
             'complete':isinstance(read_json(p/'adaptive_summary.json'),dict)}
 
+def live_preview_details(root, control):
+    job = control.preview_job()
+    data = None
+    if job['enabled'] and job['run_id']:
+        try:
+            data = preview_details(root, job['run_id'])
+        except (FileNotFoundError, OSError, ValueError):
+            pass  # startup, partial Windows snapshot, or invalid path; never guess a Run
+    # A new job might have started while its predecessor's files were read.
+    current = control.preview_job()
+    if current['job_id'] != job['job_id'] or current['run_id'] != job['run_id']:
+        return dict(current, preview=None)
+    return dict(current, preview=data)
+
 def make_handler(root, static, control=None):
     control = control or Controller(ROOT)
     class Handler(BaseHTTPRequestHandler):
@@ -137,6 +151,7 @@ def make_handler(root, static, control=None):
                 if u.path in assets:
                     name,kind=assets[u.path]; return self.reply(200,(static/name).read_bytes(),kind)
                 if u.path=='/api/resources': return self.reply(200,{'at':datetime.now(timezone.utc).isoformat(),'nodes':resources()})
+                if u.path=='/api/live-preview': return self.reply(200,live_preview_details(root,control))
                 if u.path=='/api/control/status': return self.reply(200,control.status())
                 if u.path=='/api/runs': return self.reply(200,{'runs':run_list(root)})
                 if u.path=='/api/preview': return self.reply(200,preview_details(root,parse_qs(u.query).get('id',[''])[0]))

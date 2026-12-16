@@ -30,6 +30,31 @@
   for(const c of cameras)by('pv-node-'+c).setAttribute('class',(e.placement||[]).includes(c)?'placement':'');
   for(const c of cameras.slice(1)){const link=by('pv-link-'+c);link.removeAttribute('class');if(e.target===c&&e.outcome==='accepted'){link.setAttribute('class','accepted');if(isNew&&!data.complete&&typeof e.age_s==='number'&&e.age_s<5){void link.getBoundingClientRect();link.setAttribute('class','accepted pulse');}}}
  }
- async function poll(){try{const id=by('runs').value;if(!id){clear();lastRun='';lastSeq=null;by('pv-state').className='muted';by('pv-state').textContent='等待實驗';return;}const r=await fetch('/api/preview?id='+encodeURIComponent(id),{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);const data=await r.json();if(by('runs').value===id)render(data);}catch(e){clear();lastRun='';lastSeq=null;by('pv-state').className='warn';by('pv-state').textContent='Preview unavailable: '+e.message;}finally{setTimeout(poll,850);}}
- by('runs').addEventListener('change',()=>{clear();lastRun='';lastSeq=null;by('pv-state').textContent='讀取預覽…';});poll();
+ let lastJob=null;
+ const stateLabels={idle:'尚未啟動',running:'RUNNING',stopping:'STOPPING',exited_ok:'COMPLETED',stopped:'STOPPED',failed:'FAILED'};
+ function reset(){clear();lastRun='';lastSeq=null;}
+ function status(text,warn=false){by('pv-state').className=warn?'warn':'muted';by('pv-state').textContent=text;}
+ async function poll(){
+  try{
+   const r=await fetch('/api/live-preview',{cache:'no-store'});
+   if(!r.ok)throw Error('HTTP '+r.status);
+   const j=await r.json();
+   if(j.job_id!==lastJob){reset();lastJob=j.job_id;}
+   const state=stateLabels[j.state]||j.state;
+   if(!j.job_id){reset();status('尚未從 Dashboard 啟動追蹤');return;}
+   if(!j.enabled){reset();status(state+' · PREVIEW DISABLED（啟動時未勾選）');return;}
+   const terminal=['exited_ok','stopped','failed'].includes(j.state);
+   if(!j.preview||j.preview.id!==j.run_id){
+    if(j.run_id!==lastRun && lastRun)reset();
+    status(state+' · '+(j.run_id||'等待 Run ID')+' · '+(terminal?'無可讀預覽資料':'等待預覽影格'),terminal);
+    if(terminal)for(const c of cameras.slice(1))by('pv-link-'+c).classList.remove('pulse');
+    return;
+   }
+   render({...j.preview,complete:terminal||j.preview.complete});
+   by('pv-state').textContent=state+' · '+by('pv-state').textContent;
+   if(j.state==='failed')by('pv-state').className='warn';
+  }catch(e){reset();lastJob=null;status('Preview unavailable: '+e.message,true);}
+  finally{setTimeout(poll,850);}
+ }
+ poll();
 })();

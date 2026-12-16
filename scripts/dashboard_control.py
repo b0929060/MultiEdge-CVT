@@ -108,6 +108,8 @@ class Controller:
             path=folder/(job_id+'.log')
             flags={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=='nt' else {'start_new_session':True}
             env=dict(os.environ,PYTHONIOENCODING='utf-8',PYTHONUNBUFFERED='1')
+            env.pop('MULTIEDGE_DASHBOARD_PREVIEW_JOB', None)
+            if preview: env['MULTIEDGE_DASHBOARD_PREVIEW_JOB'] = job_id
             with path.open('wb') as out:
                 proc=self.spawn(argv,cwd=self.root,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,env=env,**flags)
             self.proc=proc; self.log=path
@@ -123,6 +125,26 @@ class Controller:
                 self.job['stop_requested']=True
             return self.status()
 
+    def preview_job(self):
+        # No log tail or directory scan; the child publishes its actual output ID.
+        with self.lock:
+            if self.job is None:
+                return {'state':'idle','job_id':None,'enabled':False,'run_id':None}
+            code = self.proc.poll()
+            state = ('stopping' if self.job['stop_requested'] else 'running') if code is None else ('stopped' if self.job['stop_requested'] else 'exited_ok' if code == 0 else 'failed')
+            job = self.job['id']
+            enabled = self.job['web_preview']
+            run_id = None
+            if enabled and re.fullmatch(r'[0-9]{8}_[0-9]{6}_[0-9a-f]{8}', job):
+                marker = self.root / 'results' / 'dashboard_control' / (job + '.preview-run')
+                try:
+                    if not marker.is_symlink() and marker.is_file() and marker.stat().st_size <= 32:
+                        candidate = marker.read_text(encoding='ascii').strip()
+                        if re.fullmatch(r'[0-9]{8}_[0-9]{6}', candidate):
+                            run_id = candidate
+                except (OSError, UnicodeError):
+                    pass
+            return dict(state=state, job_id=job, enabled=enabled, run_id=run_id)
     def status(self):
         with self.lock:
             if self.job is None: return {'state':'idle','job':None,'output':''}
