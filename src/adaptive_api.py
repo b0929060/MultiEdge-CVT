@@ -1,4 +1,5 @@
 """Local-only source API. Both local extraction and JPEG receive use one worker."""
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 import base64
 import binascii
 import ipaddress
@@ -41,6 +42,7 @@ def require_loopback(request):
         raise HTTPException(403, 'Local caller only; use docker compose exec')
 
 
+@edge_timed('png_decode')
 def decode_crop(data):
     try:
         raw = base64.b64decode(data, validate=True)
@@ -66,6 +68,7 @@ def install_adaptive_api(app, camera, worker, port=8000, *, runtime=None):
             config=PolicyConfig.from_json(ROOT/'configs/sharing_policy.json'),
             log_path=os.getenv('EDGE_ADAPTIVE_LOG', '/tmp/adaptive_live_decisions.jsonl'))
     # Persistent per-peer history; serialize policy decisions and JSONL writes.
+    app.add_middleware(EdgeTimingMiddleware, camera=camera)
     lock = threading.Lock()
     reuse = GroupEmbedding()
     @app.get('/handoff/reuse-capability')
@@ -74,6 +77,7 @@ def install_adaptive_api(app, camera, worker, port=8000, *, runtime=None):
         return {'camera': camera, 'protocol': PROTOCOL}
 
     @app.post('/reid/local')
+    @edge_timed('local_endpoint')
     def local_reid(msg: LocalCrop, request: Request):
         require_loopback(request)
         crop = decode_crop(msg.png_b64)
@@ -86,6 +90,7 @@ def install_adaptive_api(app, camera, worker, port=8000, *, runtime=None):
                 'elapsed_ms':(time.perf_counter()-start)*1000}
 
     @app.post('/handoff/adaptive')
+    @edge_timed('adaptive_endpoint')
     def adaptive_handoff(msg: AdaptiveRequest, request: Request):
         require_loopback(request)
         if msg.target_camera not in runtime.peers or msg.target_camera == camera:

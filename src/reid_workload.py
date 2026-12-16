@@ -1,6 +1,7 @@
 """One serialized inference engine with observable waiting/active work.
 Counters cover calls admitted to this engine, not the HTTP thread pool or YOLO.
 """
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 import threading
 import time
 
@@ -26,6 +27,7 @@ class TrackedReID:
                         last_queue_wait_ms=self.last_queue_wait_ms,
                         last_error=self.last_error, scope='serialized_reid_engine')
 
+    @edge_timed('worker_extract')
     def extract(self, image):
         queued_at = time.perf_counter()
         with self.state_lock:
@@ -35,11 +37,14 @@ class TrackedReID:
                 self.waiting -= 1
                 self.active += 1
                 self.last_queue_wait_ms = (time.perf_counter() - queued_at) * 1000
+                edge_note_ms('worker_queue_wait', self.last_queue_wait_ms)
             try:
                 if self.model is None:
-                    self.model = self.factory()
+                    with edge_span('model_load'):
+                        self.model = self.factory()
                 started = time.perf_counter()
-                result = self.validate(self.model.extract(image))
+                with edge_span('worker_model_and_validation'):
+                    result = self.validate(self.model.extract(image))
                 elapsed = (time.perf_counter() - started) * 1000
             except Exception as exc:
                 with self.state_lock:

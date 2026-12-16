@@ -1,4 +1,5 @@
 
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 from pathlib import Path
 
 import cv2
@@ -40,6 +41,7 @@ class VehicleReID:
         print("Re-ID input:", self.input.partial_shape)
         print("Re-ID output:", self.output.partial_shape)
 
+    @edge_timed('preprocess')
     def preprocess(self, image):
 
         image = cv2.resize(image, (208, 208))
@@ -58,6 +60,7 @@ class VehicleReID:
 
         return np.ascontiguousarray(image)
 
+    @edge_timed('model_extract')
     def extract(self, image):
 
         if image is None or image.size == 0:
@@ -65,18 +68,20 @@ class VehicleReID:
 
         tensor = self.preprocess(image)
 
-        result = self.compiled([tensor])
+        with edge_span('model_inference'):
+            result = self.compiled([tensor])
 
-        embedding = result[self.output].flatten()
+        with edge_span('postprocess'):
+            embedding = result[self.output].flatten()
 
-        norm = np.linalg.norm(embedding)
+            norm = np.linalg.norm(embedding)
 
-        if not np.isfinite(norm) or norm < 1e-8:
-            raise ValueError("Invalid embedding")
+            if not np.isfinite(norm) or norm < 1e-8:
+                raise ValueError("Invalid embedding")
 
-        embedding = embedding / norm
+            embedding = embedding / norm
 
-        return embedding.astype(np.float32)
+            return embedding.astype(np.float32)
 
     @staticmethod
     def similarity(feature_a, feature_b):

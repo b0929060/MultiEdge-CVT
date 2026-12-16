@@ -3,6 +3,7 @@ Bandwidth is supplied by experiment controller, never inferred from RTT.
 """
 from __future__ import annotations
 
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 import json
 import math
 from pathlib import Path
@@ -25,6 +26,7 @@ class AdaptiveRuntime:
         self.previous = {}
         self.opener = build_opener(ProxyHandler({}))
 
+    @edge_timed('resource_fetch')
     def _fetch(self, url, camera):
         with self.opener.open(url.rstrip('/') + '/resources', timeout=self.timeout) as response:
             data = json.load(response)
@@ -35,12 +37,14 @@ class AdaptiveRuntime:
             raise ValueError('invalid process snapshot')
         return data
 
+    @edge_timed('decision_log')
     def _record(self, row):
         if self.log_path is not None:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
             with self.log_path.open('a', encoding='utf-8') as f:
                 f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n')
 
+    @edge_timed('runtime_handoff')
     def handoff(self, target_camera, global_id, event_time, *, bandwidth_mbps=None,
                 crop=None, cached_embedding=None, extract_embedding=None,
                 receiver_reid_ready=False, require_float32=False, quality=75, ttl=15.0,
@@ -79,8 +83,9 @@ class AdaptiveRuntime:
             receiver_reid_ready = receiver_reid_ready and _fresh(receiver, now, self.config.max_age_s)
         caps = Capabilities(source_ready, receiver_reid_ready,
                             crop is not None, cached_embedding is not None, require_float32)
-        decision = decide_sharing(source, receiver, link, capabilities=caps, config=self.config,
-                                  previous_mode=self.previous.get(target_camera))
+        with edge_span('policy_decision'):
+            decision = decide_sharing(source, receiver, link, capabilities=caps, config=self.config,
+                                      previous_mode=self.previous.get(target_camera))
         row = dict(global_id=global_id, event_time=event_time, source_camera=self.source_camera,
                    target_camera=target_camera, bandwidth_source='configured_source_egress' if bandwidth_mbps is not None else 'unknown',
                    decision=decision.as_dict(), monitoring_errors=errors, outcome='deferred', transmission=None,
@@ -105,9 +110,10 @@ class AdaptiveRuntime:
             self._record(row)
             return row
         try:
-            result = dispatch_decision(decision, source_camera=self.source_camera, target_camera=target_camera,
-                global_id=global_id, event_time=event_time, peer_url=self.peers[target_camera], crop=crop,
-                cached_embedding=cached_embedding, extract_embedding=provide_embedding if extract_embedding is not None else None, send=self.send, quality=quality, ttl=ttl)
+            with edge_span('dispatch'):
+                result = dispatch_decision(decision, source_camera=self.source_camera, target_camera=target_camera,
+                    global_id=global_id, event_time=event_time, peer_url=self.peers[target_camera], crop=crop,
+                    cached_embedding=cached_embedding, extract_embedding=provide_embedding if extract_embedding is not None else None, send=self.send, quality=quality, ttl=ttl)
             row['transmission'] = result
             ack = result.get('response', {})
             if ack.get('accepted') is True and ack.get('event_id') == result.get('event_id') and ack.get('mode') == decision.mode and ack.get('camera') == target_camera:

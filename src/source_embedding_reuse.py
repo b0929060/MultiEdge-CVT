@@ -1,6 +1,7 @@
 """Request-group scoped lazy source embedding reuse. Caller serializes access.
 No policy changes, no cross-group cache, no delivery retries.
 """
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 import hashlib
 import re
 import time
@@ -24,6 +25,7 @@ class GroupEmbedding:
         self.model = None
         self.saved_at = None
 
+    @edge_timed('reuse_prepare')
     def prepare(self, group, global_id, event_time, png_b64, target, model):
         """Return lazy provider(image, actual_extract) -> (vector, hit).
         model is a getter for the current worker model object, not its name.
@@ -48,6 +50,7 @@ class GroupEmbedding:
             self.vector = None
         self.seen.add(target)
 
+        @edge_timed('reuse_provider')
         def provide(image, actual_extract):
             if (not self.blocked and self.vector is not None and self.model is not None
                     and model() is self.model and 0 <= self.clock()-self.saved_at <= self.max_age_s):

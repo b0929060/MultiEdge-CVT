@@ -23,7 +23,8 @@ COPY src/reid.py /app/src/
 COPY scripts/smoke_test_real_reid.py /app/scripts/
 COPY src/reid_workload.py /app/src/
 COPY scripts/smoke_test_reid_workload_compose.py /app/scripts/
-COPY src/adaptive_api.py src/source_embedding_reuse.py /app/src/
+COPY src/adaptive_api.py src/source_embedding_reuse.py src/edge_timing.py /app/src/
+COPY scripts/smoke_test_edge_timing.py /app/scripts/
 COPY scripts/smoke_test_adaptive_live_compose.py /app/scripts/
 COPY scripts/tracking_rpc.py /app/scripts/
 USER edgeuser

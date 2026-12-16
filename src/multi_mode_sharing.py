@@ -1,4 +1,5 @@
 """Backward-compatible multi-mode handoff transport for MultiEdge-CVT."""
+from src.edge_timing import timed as edge_timed, span as edge_span, note_ms as edge_note_ms, EdgeTimingMiddleware
 import base64
 import math
 import os
@@ -46,6 +47,7 @@ def normalize512(feature):
     return f / norm
 
 
+@edge_timed('payload_encode')
 def make_payload(mode, *, embedding=None, crop=None, quality=75):
     if mode in ('float32', 'int8'):
         if embedding is None or crop is not None:
@@ -92,6 +94,7 @@ class ReceiverReID:
             raise ReidUnavailable('Receiver Re-ID model unavailable or inference failed; check model and OpenVINO') from exc
 
 
+@edge_timed('payload_decode')
 def decode_payload(payload, receiver):
     p = payload.model_dump(exclude_none=True) if isinstance(payload, SharingPayload) else SharingPayload(**payload).model_dump(exclude_none=True)
     raw = base64.b64decode(p['data'], validate=True)
@@ -127,6 +130,7 @@ def install_multimode_route(app, legacy_receive, legacy_message, camera, receive
     receiver = receiver or ReceiverReID()
 
     @app.post('/handoff/multi')
+    @edge_timed('receiver_endpoint')
     def receive_multi(msg: MultiHandoffMessage):
         if msg.target_camera != camera:
             raise HTTPException(400, 'Wrong target camera')
@@ -146,6 +150,7 @@ def install_multimode_route(app, legacy_receive, legacy_message, camera, receive
                 'receiver_processing_ms': (time.perf_counter() - start) * 1000}
 
 
+@edge_timed('peer_send')
 def send_multimode_handoff(source_camera, target_camera, global_id, event_time, *, mode, peer_url, embedding=None, crop=None, quality=75, ttl=15.0, timeout=30.0):
     """Send one chosen representation; JPEG never invokes source Re-ID here."""
     if not math.isfinite(event_time) or not math.isfinite(ttl) or ttl < 0:
