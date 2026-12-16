@@ -29,6 +29,7 @@ COPY src/resource_snapshot_cache.py /app/src/
 COPY scripts/smoke_test_openvino_tuning.py /app/scripts/
 COPY scripts/smoke_test_edge_timing.py /app/scripts/
 COPY scripts/smoke_test_adaptive_live_compose.py /app/scripts/
-COPY scripts/tracking_rpc.py /app/scripts/
+COPY scripts/tracking_rpc.py scripts/rpc_http_client.py /app/scripts/
+COPY scripts/smoke_test_rpc_keepalive.py /app/scripts/
 USER edgeuser
 ENTRYPOINT ["python", "scripts/edge_server.py"]

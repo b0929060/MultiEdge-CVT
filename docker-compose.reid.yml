@@ -4,6 +4,8 @@ x-reid: &reid
     MULTIEDGE_REID_MODEL: /app/models/vehicle_reid.onnx
     MULTIEDGE_OV_PROFILE: "${MULTIEDGE_OV_PROFILE:-auto}"
     MULTIEDGE_RESOURCE_CACHE: "${MULTIEDGE_RESOURCE_CACHE:-0}"
+    MULTIEDGE_RPC_KEEPALIVE: "${MULTIEDGE_RPC_KEEPALIVE:-0}"
+    MULTIEDGE_RPC_DIAGNOSTICS: "${MULTIEDGE_RPC_DIAGNOSTICS:-0}"
     MULTIEDGE_OV_REPORT: /tmp/multiedge_ov_compiled.json
   volumes:
     - type: bind

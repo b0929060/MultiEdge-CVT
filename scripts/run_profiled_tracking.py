@@ -4,6 +4,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from functools import wraps
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -52,8 +53,18 @@ def instrument(mod,rec,selector_cls=None):
         old_init(*a,**kw); rec.ready=True
     try:
         patch(cls,'__init__',init)
-        for name in ('due','observe_source','source','record','finish'):
+        for name in ('due','observe_source','source','record'):
             wrap(cls,name,name)
+        old_finish=cls.finish
+        @wraps(old_finish)
+        def finish(self,*a,**kw):
+            result=rec.measure('finish',old_finish,self,*a,**kw)
+            if os.environ.get('MULTIEDGE_RPC_DIAGNOSTICS','0')=='1':
+                # Outside adapter wall and timed finish; direct relay-local command, no HTTP.
+                if hasattr(rec,'rpc_reports'):raise RuntimeError('duplicate finish diagnostics')
+                rec.rpc_reports={c:self.relays[c].call('/__rpc/stats') for c in self.relays}
+            return result
+        patch(cls,'finish',finish)
         wrap(cls,'extract',lambda self,c,*a,**kw:f'extract:{c}')
         wrap(cls,'match',lambda self,c,*a,**kw:f'match:{c}')
         wrap(cls,'call',lambda self,c,path,*a,**kw:f'rpc:{c}:{path}')
@@ -104,6 +115,9 @@ def main():
         'Host RPC includes serialization, relay, transport, edge processing and wait; does not isolate wire latency, queue or model inference.',
         'Preflight/reset excluded. finish measured separately. PNG encode includes base64 and body construction.',
         'No model, policy, cache or dispatch changes. Only synchronous host call paths instrumented.'])
+    if os.environ.get('MULTIEDGE_RPC_DIAGNOSTICS','0')=='1':
+        require(hasattr(rec,'rpc_reports'),'missing relay diagnostics')
+        write_json(out/'rpc_http.json',dict(schema=1,run=out.name,adapter_run_id=integration.run_id,cameras=rec.rpc_reports))
     write_json(out/'host_profile.json',report); print('[Profiling] Saved:',out/'host_profile.json')
 
 if __name__=='__main__': main()
