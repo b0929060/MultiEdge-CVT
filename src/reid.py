@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import openvino as ov
+from src.openvino_tuning import compile_cpu
 
 
 class VehicleReID:
@@ -30,10 +31,7 @@ class VehicleReID:
         # Fix input shape before compilation
         self.model.reshape([1, 3, 208, 208])
 
-        self.compiled = self.core.compile_model(
-            self.model,
-            "CPU"
-        )
+        self.compiled = compile_cpu(self.core, self.model, model_path, ov.get_version())
 
         self.input = self.compiled.input(0)
         self.output = self.compiled.output(0)
