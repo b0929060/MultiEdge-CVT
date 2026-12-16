@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, parse_qs
 from urllib.request import build_opener, ProxyHandler
 from dashboard_control import Controller
 from dashboard_camera_selection import SelectionView, model_catalog
+from dashboard_predictive import PredictiveView, historical_config, deployment
 
 ROOT = Path(__file__).resolve().parents[1]
 PORTS = {'c007': 8007, 'c006': 8006, 'c009': 8009}
@@ -56,7 +57,7 @@ def run_details(root, name):
     if not p.is_dir() or p.is_symlink() or p.resolve().parent!=root.resolve(): raise FileNotFoundError('run not found')
     recent=deque(maxlen=60); counts=Counter(); payload=Counter(); rtts=Counter(); rtt_n=Counter(); bytes_n=Counter(); settings={}; warning=[]; malformed=0; total=0
     log=p/'adaptive_tracking.jsonl'
-    selection_view=SelectionView(); selection_log_available=False
+    selection_view=SelectionView(); predictive_view=PredictiveView(); selection_log_available=False
     if log.is_file():
         with log.open('rb') as f:
             # Read only complete lines up to a fixed snapshot size; never count a partial write.
@@ -71,6 +72,7 @@ def run_details(root, name):
                 except (ValueError,UnicodeError): malformed+=1; continue
                 if not isinstance(row,dict): malformed+=1; continue
                 selection_view.add(row)
+                predictive_view.add(row)
                 if row.get('kind')=='run_start': settings=row; continue
                 result=row.get('result')
                 if not isinstance(result,dict): continue
@@ -96,7 +98,7 @@ def run_details(root, name):
                 if len(mappings)>=100: warning.append('Showing first 100 mappings'); break
                 mappings.append(row)
     except OSError: pass
-    return dict(camera_selection_view=selection_view.finish(summary,selection_log_available,malformed),id=name,status='complete' if summary is not None else 'partial' if settings or total or (log.is_file() and log.stat().st_size>0) else 'empty',summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
+    return dict(predictive_view=predictive_view.finish(summary,selection_log_available,malformed),predictive_config=historical_config(p),camera_selection_view=selection_view.finish(summary,selection_log_available,malformed),id=name,status='complete' if summary is not None else 'partial' if settings or total or (log.is_file() and log.stat().st_size>0) else 'empty',summary=summary,partial_counts=dict(counts),settings=settings,recent=list(reversed(recent)),mappings=mappings,records=total,warnings=warning,traffic={m:{'payload_bytes':payload[m] if bytes_n[m] else None,'payload_samples':bytes_n[m],'mean_rtt_ms':rtts[m]/rtt_n[m] if rtt_n[m] else None,'rtt_samples':rtt_n[m]} for m in ('float32','int8','jpeg')})
 
 def preview_details(root, name):
     if not RUN_RE.fullmatch(name): raise ValueError('invalid run ID')
@@ -146,7 +148,11 @@ def make_handler(root, static, control=None):
             u=urlsplit(self.path)
             assets={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8'),'/control.js':('control.js','text/javascript; charset=utf-8'),'/preview.js':('preview.js','text/javascript; charset=utf-8')}
             assets['/camera_selection.js']=('camera_selection.js','text/javascript; charset=utf-8')
+            assets['/predictive.js']=('predictive.js','text/javascript; charset=utf-8')
             try:
+                if u.path=='/api/deployment':
+                    try: return self.reply(200,deployment(control))
+                    except RuntimeError as e: return self.reply(409,{'error':str(e)})
                 if u.path=='/api/camera-models': return self.reply(200,model_catalog(control.root))
                 if u.path in assets:
                     name,kind=assets[u.path]; return self.reply(200,(static/name).read_bytes(),kind)

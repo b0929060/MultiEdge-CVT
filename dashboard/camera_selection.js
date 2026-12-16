@@ -60,7 +60,7 @@ window.cameraSelectionView = (() => {
   const select=by('ctl-camera-model'), old=select.value;
   try{const response=await fetch('/api/camera-models',{cache:'no-store'});if(!response.ok)throw Error('HTTP '+response.status);const data=await response.json();
    const choices=data.models.length?data.models:[data.default];select.replaceChildren(...choices.map(id=>{const o=document.createElement('option');o.value=id;o.textContent=id;return o;}));select.value=choices.includes(old)?old:choices.includes(data.default)?data.default:choices[0];
-   show('ctl-model-status',data.models.length?'模型檔案已列出；執行時檢查相容性。':'未找到模型；Shadow / Active 啟動會被拒絕。');
+   show('ctl-model-status',data.models.length?'模型檔案已列出；執行時檢查相容性。':'未找到模型；Shadow / Active 或 Predictive 排程啟動會被拒絕。');
   }catch(e){show('ctl-model-status','模型列表讀取失敗：'+e.message);}
  }
  by('cs-focus').addEventListener('change',()=>render(lastResult));

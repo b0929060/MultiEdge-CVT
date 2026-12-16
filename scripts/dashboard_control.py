@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 
-from dashboard_camera_selection import selection_options
+from dashboard_predictive import options as predictive_options
 
 EDGES = ('c007', 'c006', 'c009')
 
@@ -94,7 +94,7 @@ class Controller:
         offset7=number(data.get('offset7',0), 'offset7',-60,60)
         preview=data.get('web_preview',False)
         if not isinstance(preview,bool): raise ValueError('Invalid preview setting')
-        mode, model_id, selection_argv = selection_options(self.root, data)
+        mode, model_id, schedule, policy, selection_argv = predictive_options(self.root, data)
         with self.lock:
             self.idle()
             bw=source_bandwidth(self.netem('show','--edge','c007'))
@@ -113,7 +113,7 @@ class Controller:
             with path.open('wb') as out:
                 proc=self.spawn(argv,cwd=self.root,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,env=env,**flags)
             self.proc=proc; self.log=path
-            self.job={'id':job_id,'start':start,'end':end,'interval':interval,'target':target,'benchmark':benchmark,'web_preview':preview,'offset7':offset7,'camera_selection':mode,'camera_model':model_id,'configured_bandwidth_mbps':bw,'stop_requested':False,'started_at':time.time()}
+            self.job={'id':job_id,'start':start,'end':end,'interval':interval,'target':target,'benchmark':benchmark,'web_preview':preview,'offset7':offset7,'camera_selection':mode,'camera_model':model_id,'handoff_schedule':schedule,'predictive_policy':policy,'configured_bandwidth_mbps':bw,'stop_requested':False,'started_at':time.time()}
             return self.status()
 
     def stop(self):
