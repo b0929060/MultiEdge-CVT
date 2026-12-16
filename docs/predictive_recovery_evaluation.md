@@ -1,0 +1,15 @@
+# Stage 5.1.4d — Recovery timing and event audit
+
+Run after `scripts/evaluate_handoff_gt.py --run-dir <run> --iou 0.5` for all four runs. Use the same fixed GT opportunity set, official video clock, model, selector, and run parameters. The analyzer consumes the existing GT evaluator reports; it does not independently recompute raw GT associations. Keep the raw evaluator and Active analyzer validation unchanged.
+
+```powershell
+python scripts/analyze_predictive_recovery.py --a $a --b $b --c $c --d $d --fixed-set $fixed --output results/predictive_recovery/N0_repeat1
+```
+
+Groups: A Broadcast/Fixed, B Active/Fixed, C Broadcast/Predictive, D Active/Predictive. Output must be a new directory. If available, raw `adaptive_tracking.jsonl` is used to link accepted source event IDs and scheduler decisions for c009 GT 147, 169, and 183. Without raw logs, those fields remain empty. Reported source time is the source video observation timestamp, not the actual network arrival time.
+
+Outputs: `summary.json`, `recovery_by_identity.csv`, `paired_recovery.csv`, `case_events.csv`. Recovery delay is the first verified correct target query time minus the first eligible target GT observation time in the fixed window. Eligibility matches the fixed evaluator's target and source frame/window conditions. Unrecovered identities are retained with missing delay. Paired differences only include identities recovered in both runs. A negative difference means earlier verified recovery. First recovery and any recovery are reported separately; repeated matches are not independent identities. An unknown GT association is not a wrong match.
+
+Normal-network development results (S02, [145,195), one run per mode): A/B 7/21 any recovery, C/D 8/21; all 2/21 first recovery. Median delay among recovered identities: 1.60 s (A/B), 1.55 s (C/D). All seven common recovered identities have identical first verified recovery timestamps. GT 147 in c009: source frame 1724 (unmapped GT) in A/B versus 1720 (GT 147) in C/D; target frame 1799, local ID 361, source local ID 88 in all four runs. Both have a predicted match; this is improved event-level verifiability, not proof of a newly successful identity assignment or a latency reduction. Raw logs are needed to identify the exact source scheduler decision. No independent test or statistical significance is established.
+
+For pressure experiments, first change only source egress netem while preserving all CLI parameters, including the unset adaptive bandwidth hint, to retain compatibility with the fixed reference. Record actual netem settings and probe RTT, keep all modes within a scenario identical, and use independent sequential repetitions. Network shaping does not itself provide a bandwidth hint to the adaptive policy. If testing configured bandwidth hints, use a separate explicitly audited evaluation configuration; the existing strict fixed evaluator rejects changed `adaptive_bandwidth_mbps`. Do not weaken its parameter checks or claim that netem alone activates Int8/JPEG/Defer.
