@@ -19,7 +19,7 @@ def main():
     p.add_argument('--test-start',type=float,default=145.)
     p.add_argument('--test-end',type=float,default=195.)
     p.add_argument('--offset6',type=float,default=0.)
-    p.add_argument('--offset7',type=float,default=-8.)
+    p.add_argument('--offset7',type=float,default=0.)
     p.add_argument('--offset9',type=float,default=0.)
     p.add_argument('--gap',type=float,default=2.)
     p.add_argument('--margin',type=float,default=1.)

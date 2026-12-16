@@ -89,12 +89,13 @@ class Controller:
         if target not in ('both','c006','c009'): raise ValueError('Invalid target')
         benchmark=data.get('benchmark')
         if not isinstance(benchmark,bool): raise ValueError('Invalid benchmark setting')
+        offset7=number(data.get('offset7',0), 'offset7',-60,60)
         preview=data.get('web_preview',False)
         if not isinstance(preview,bool): raise ValueError('Invalid preview setting')
         with self.lock:
             self.idle()
             bw=source_bandwidth(self.netem('show','--edge','c007'))
-            argv=[sys.executable,'-u','scripts/track_multicam_online.py','--adaptive','--start',str(start),'--end',str(end),'--offset7','-8','--reid-interval',str(interval),'--adaptive-target',target]
+            argv=[sys.executable,'-u','scripts/track_multicam_online.py','--adaptive','--start',str(start),'--end',str(end),'--offset7',str(offset7),'--reid-interval',str(interval),'--adaptive-target',target]
             if benchmark: argv.append('--benchmark')
             if preview: argv.append('--web-preview')
             if bw is not None: argv.extend(['--adaptive-bandwidth-mbps',str(bw)])
@@ -106,7 +107,7 @@ class Controller:
             with path.open('wb') as out:
                 proc=self.spawn(argv,cwd=self.root,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,env=env,**flags)
             self.proc=proc; self.log=path
-            self.job={'id':job_id,'start':start,'end':end,'interval':interval,'target':target,'benchmark':benchmark,'web_preview':preview,'configured_bandwidth_mbps':bw,'stop_requested':False,'started_at':time.time()}
+            self.job={'id':job_id,'start':start,'end':end,'interval':interval,'target':target,'benchmark':benchmark,'web_preview':preview,'offset7':offset7,'configured_bandwidth_mbps':bw,'stop_requested':False,'started_at':time.time()}
             return self.status()
 
     def stop(self):

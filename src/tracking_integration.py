@@ -117,6 +117,14 @@ class TrackingIntegration:
         self.output = Path(output)
         self.args = args
         self.targets = ('c006','c009') if args.adaptive_target=='both' else (args.adaptive_target,)
+        self.selector = None
+        self.selection_metadata = {"mode": "broadcast"}
+        if getattr(args, "camera_selection", "broadcast") == "shadow":
+            from src.camera_selection import ShadowSelector
+            self.selector = ShadowSelector(args.camera_model, args.camera_context)
+            self.selection_metadata = self.selector.metadata()
+            if self.selector.error:
+                print("[Shadow] broadcast fallback:", self.selector.error, flush=True)
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
@@ -142,7 +150,10 @@ class TrackingIntegration:
             self.record('run_start',targets=list(self.targets),bandwidth_mbps=args.adaptive_bandwidth_mbps,
                         ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
                         start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
-                        timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)))
+                        timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)),
+                        camera_selection=self.selection_metadata, camera_context=getattr(args,'camera_context',None),
+                        reid_interval=args.reid_interval, reid_history=getattr(args,'reid_history',None),
+                        imgsz=getattr(args,'imgsz',None), conf=getattr(args,'conf',None))
         except BaseException:
             self.close()
             if self.created_output:
@@ -162,7 +173,16 @@ class TrackingIntegration:
         if self.preview is not None: self.preview.frame(*args)
     def due(self,local_id,frame_id):
         return frame_id-self.last.get(local_id,-10**12)>=self.args.reid_interval
+    def observe_source(self,local_id,frame_id,bbox,width,height):
+        if self.selector is not None:
+            self.selector.observe(local_id,frame_id,bbox,width,height)
     def source(self,local_id,frame_id,event_time,crop):
+        shadow = (self.selector.decide(local_id,frame_id,event_time,self.targets)
+                  if self.selector is not None else None)
+        if shadow is not None:
+            shadow['attempted_targets'] = []
+            shadow['transmitted_targets'] = []
+            shadow['accepted_targets'] = []
         self.last[local_id]=frame_id # independent scheduling, not a fabricated feature cache
         body=png_body(crop)
         times=[]
@@ -172,6 +192,10 @@ class TrackingIntegration:
                 global_id=f'{self.run_id}-c007-{local_id}',event_time=event_time,
                 bandwidth_mbps=self.args.adaptive_bandwidth_mbps,ttl=self.args.adaptive_ttl))
             mode=row['decision']['mode']; outcome=row['outcome']; calls=row['source_reid_calls']
+            if shadow is not None:
+                shadow['attempted_targets'].append(target)
+                if row.get('transmission') is not None: shadow['transmitted_targets'].append(target)
+                if outcome == 'accepted': shadow['accepted_targets'].append(target)
             if calls not in (0,1) or (mode=='jpeg' and calls!=0): raise RuntimeError('invalid source Re-ID count')
             if outcome=='accepted' and (mode not in ('float32','int8','jpeg') or calls!=(0 if mode=='jpeg' else 1)):
                 raise RuntimeError('unexpected accepted decision')
@@ -180,6 +204,9 @@ class TrackingIntegration:
             self.counts['source_reid_calls']+=calls
             self.record('handoff',camera='c007',target=target,local_id=local_id,frame_id=frame_id,
                         global_time=event_time,host_roundtrip_ms=(time.perf_counter()-start)*1000,result=row)
+        if shadow is not None:
+            self.record('camera_selection',camera='c007',local_id=local_id,frame_id=frame_id,
+                        global_time=event_time,**shadow)
         return times
     def extract(self,c,crop):
         reply=self.call(c,'/reid/local',png_body(crop))
@@ -211,5 +238,12 @@ class TrackingIntegration:
             fields=['camera','local_id','global_id','source_camera','event_id','similarity','assigned_time']
             writer=csv.DictWriter(f,fieldnames=fields,extrasaction='ignore'); writer.writeheader(); writer.writerows(identities)
         summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started,timing_scope="after_preflight")
+        summary.update(camera_selection=self.selection_metadata,
+                       camera_context=getattr(self.args,'camera_context',None),
+                       reid_interval=self.args.reid_interval, reid_history=getattr(self.args,'reid_history',None),
+                       adaptive_ttl=self.args.adaptive_ttl, adaptive_threshold=self.args.adaptive_threshold,
+                       adaptive_bandwidth_mbps=self.args.adaptive_bandwidth_mbps,
+                       benchmark=getattr(self.args,'benchmark',None), web_preview=bool(getattr(self.args,'web_preview',False)),
+                       imgsz=getattr(self.args,'imgsz',None),conf=getattr(self.args,'conf',None))
         (self.output/'adaptive_summary.json').write_text(json.dumps(summary,indent=2),encoding='utf-8')
         print('Adaptive summary:',summary,flush=True)

@@ -63,7 +63,7 @@ def cli_test():
             frame=np.zeros((48,64,3),np.uint8)
             for _ in range(2100): video.write(frame)
             video.release()
-            # Source effective offset +8; c006 arrival 12; c009 arrival 9.2 (overlap).
+            # Source effective offset defaults to 0; explicit -8 gives +8 and overlap.
             base={'c007':11,'c006':121,'c009':93}[c]
             with (d/'gt/gt.txt').open('w',newline='') as f:
                 w=csv.writer(f)
@@ -73,9 +73,20 @@ def cli_test():
         result=subprocess.run(cmd,capture_output=True,text=True)
         assert result.returncode==0,result.stdout+result.stderr
         model=json.loads((out/'camera_model.json').read_text())
-        assert model['cameras']['c007']['offset']==8
-        assert model['routes']['c006']['exit_to_entry_s']['median']==2.6
-        assert model['routes']['c009']['exit_to_entry_s']['median']==-.2
+        assert model['manual_offsets_s']['c007']==0
+        assert model['cameras']['c007']['offset']==0
+        assert model['routes']['c006']['exit_to_entry_s']['median']==10.6
+        assert model['routes']['c009']['exit_to_entry_s']['median']==7.8
+        legacy_out=root/'legacy_offset'
+        legacy_cmd=cmd[:-1]+[str(legacy_out),'--offset7','-8']
+        legacy_result=subprocess.run(legacy_cmd,capture_output=True,text=True)
+        assert legacy_result.returncode==0,legacy_result.stdout+legacy_result.stderr
+        legacy_model=json.loads((legacy_out/'camera_model.json').read_text())
+        assert legacy_model['manual_offsets_s']['c007']==-8
+        assert legacy_model['cameras']['c007']['offset']==8
+        assert legacy_model['routes']['c006']['exit_to_entry_s']['median']==2.6
+        assert legacy_model['routes']['c009']['exit_to_entry_s']['median']==-.2
+        print('[PASS] Default official clock and explicit legacy offset')
         with (out/'training_pairs.csv').open() as f: assert len(list(csv.DictReader(f)))==2
         result=subprocess.run(cmd,capture_output=True,text=True)
         assert result.returncode!=0 and 'already exists' in result.stderr
@@ -88,4 +99,4 @@ def cli_test():
         print('[PASS] Invalid GT frame rejected before output')
 
 if __name__=='__main__':
-    core_tests(); cli_test(); print('6 checks passed.')
+    core_tests(); cli_test(); print('7 checks passed.')

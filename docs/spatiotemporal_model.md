@@ -20,9 +20,9 @@ for repeated builds. Do not commit the generated model or annotated training pai
 ## Clock and split
 
 Global time = official camera start offset - manual camera offset + (frame_id - 1) / video FPS.
-This matches `track_multicam_online.py`; default manual offsets: c006=0, c007=-8, c009=0.
-FPS, resolution, and frame count are taken from each AVI. The manual c007 adjustment is an existing
-experimental setting, not a new independently validated synchronization correction.
+This matches `track_multicam_online.py`; default manual offsets: c006=0, c007=0, c009=0.
+FPS, resolution, and frame count are taken from each AVI. The former c007=-8 adjustment is not independently validated; use the official
+time base (manual offset 0) for new comparisons.
 Training is [0,130) global seconds. Reserve [145,195) for subsequent development comparisons;
 there is a 15-second guard. The existing 145–195 baseline has already been inspected, so it is not
 an untouched final test. Before formal experiments, predeclare a different untouched final window
