@@ -75,7 +75,10 @@ parser.add_argument("--web-preview", action="store_true", help="Publish latest t
 parser.add_argument("--camera-selection", choices=["broadcast", "shadow", "active"], default="broadcast")
 parser.add_argument("--camera-model", type=Path, default=ROOT / "results/spatiotemporal/S02_train_000_130_official/camera_model.json")
 parser.add_argument("--handoff-schedule", choices=["fixed", "shadow", "predictive"], default="fixed")
+parser.add_argument("--predictive-policy", choices=["v1", "v2"], default="v1")
 args = parser.parse_args()
+if args.predictive_policy == "v2" and args.handoff_schedule == "fixed":
+    parser.error("--predictive-policy v2 requires shadow or predictive schedule")
 if args.handoff_schedule != "fixed" and not args.adaptive:
     parser.error("--handoff-schedule shadow/predictive requires --adaptive")
 if args.camera_selection != "broadcast" and not args.adaptive:

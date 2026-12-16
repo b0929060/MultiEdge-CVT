@@ -9,7 +9,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from analyze_predictive_handoff import load, key, costs
-from src.predictive_handoff import SHADOW_POLICY, active_policy_hash, MotionEstimator
+from src.predictive_handoff import SHADOW_POLICY, CACHE_POLICY, active_policy_hash, MotionEstimator
 from src.fixed_gt_opportunities import evaluate_fixed
 
 
@@ -34,6 +34,15 @@ def audit(rows,start,summary):
                 expected=(t is not None and a['outcome']=='accepted' and
                           0<=r['global_time']-t<min(start['ttl'],SHADOW_POLICY['freshness_s']))
                 require(f['fresh_proxy']==expected,'freshness proxy mismatch')
+            if r['reason']=='cache_aware_low_risk_freshness':
+                require(start['handoff_schedule']['policy']==CACHE_POLICY and r['decision']=='skip_refresh'
+                        and r['scheduler_due'] and not r['actual_gate'] and r['cache_suppression_eligible']
+                        and r['cache_low_risk_motion'] and not r['urgent_proxy']
+                        and all(r['freshness'][c]['fresh_proxy'] for c in r['candidate_targets']),
+                        'invalid cache-aware suppression evidence')
+                age=r['global_time']-r['scheduler_last_attempt_time']
+                require(age+1e-9<CACHE_POLICY['max_refresh_s'] and age+1e-9>=CACHE_POLICY['min_interval_s'],
+                        'cache-aware suppression outside interval bounds')
             decisions[k]=r
         elif r['kind']=='handoff':
             k=key(r); groups[k].append(r)
@@ -93,7 +102,7 @@ def analyze(run,fixed_run,fixed_set,gt_root):
     require(rs['handoff_schedule']['mode']=='predictive' and fs['handoff_schedule']['mode']=='fixed','wrong paired modes')
     params=('targets','bandwidth_mbps','ttl','threshold','start_s','end_s','benchmark','web_preview','camera_selection','camera_context','reid_interval','reid_history','imgsz','conf','timing_scope')
     require(all(rs.get(k)==fs.get(k) for k in params),'fixed/predictive configuration mismatch')
-    meta=rs['handoff_schedule']; require(meta['policy']==SHADOW_POLICY,'unexpected predictive policy')
+    meta=rs['handoff_schedule']; require(meta['policy'] in (SHADOW_POLICY,CACHE_POLICY),'unexpected predictive policy')
     defaults=MotionEstimator()
     require(meta['motion_parameters']=={k:getattr(defaults,k) for k in (
         'history_size','min_observations','max_gap_frames','horizon_s','expiration_s','min_speed','min_alignment','max_tracks')},'unexpected motion configuration')

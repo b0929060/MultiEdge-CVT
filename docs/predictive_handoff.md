@@ -104,3 +104,53 @@ python scripts/track_multicam_online.py --adaptive --start 145 --end 195 --offse
 ```
 
 Run `evaluate_handoff_gt.py --run-dir` on each completed run (IoU 0.5). For C vs A and D vs B, run `analyze_predictive_active.py --run-dir <predictive-dir> --fixed-run <matching-fixed-dir> --fixed-set $fixed`. This separate auditor checks gate/dispatch accounting, actual ACK provenance, configuration, policy fingerprint and model compatibility; it reuses the existing fixed-GT evaluator without relaxing its checks. It writes `predictive_active_analysis/summary.json`; use a new `--output` for repeat analysis. Actual cost, actual target dispatch, verified identity changes, and the risk identities GT 169/183 can be inspected. Early lead is relative to the fixed interval since the last actual attempt, not an ETA or demonstrated earlier recovery. Per-observation skip counts are not transmission savings. Host RPC round-trip and peer HTTP RTT are separately recorded wall-clock metrics, not video-clock recovery latency. The Stage 5.1.4d full four-way ablation, repeated runs, pressure conditions and identity recovery timing analysis remain separate. No claims of actual savings or accuracy improvements follow from mock tests.
+
+## Stage 5.1.4e: cache-aware refresh suppression (v2)
+
+`--predictive-policy v1` (default) preserves the previous policy and its
+fingerprint. `--predictive-policy v2` is available with both `shadow` and
+`predictive`. The version is recorded in `handoff_schedule.policy.version`
+(`predictive-cache-v2`), and active runs have a distinct policy SHA-256.
+No camera-selection, transport, target-Re-ID or motion-estimator settings
+are changed.
+
+V2 preserves the v1 early-sharing rule and adds a bounded refresh-suppression
+branch before the insufficient-motion/timing fallback. A due refresh may
+be deferred only when the model/clock/geometry are compatible, all currently
+selected targets have fresh accepted evidence, there is no urgent proxy,
+and the elapsed time since the last scheduled attempt is within [0.5, 2) s.
+In addition, the motion must either be low-speed with the normalized bottom
+center inside [0.05, 0.95] on both axes, or reliable non-outward motion with
+no boundary-time proxy within the prediction horizon. Unstable motion,
+insufficient history, invalid geometry, missing ACK, expired evidence,
+and unsupported outward motion retain the v1 fallback. These are provisional
+engineering safeguards, not fitted thresholds or a guarantee of feature
+quality. The 2 s upper bound applies to suppression; an invalid crop or
+missing detection cannot force a valid transmission.
+
+Shadow still uses only conditional coincident ACK evidence; active uses
+actual per-target feedback. Neither queries a remote cache. The latest failed
+or deferred attempt cannot qualify as fresh. A newly eligible target without
+recent accepted evidence prevents suppression. Early decisions may occur at
+different frames because the preceding schedule changes.
+
+New diagnostic fields: `cache_suppression_eligible`, `cache_low_risk_motion`;
+new reason: `cache_aware_low_risk_freshness` (decision `skip_refresh`). Count
+actual dispatch groups rather than per-frame skip observations. The active
+analyzer accepts the two explicit policy configurations and validates the
+policy hash, actual ACK provenance, suppression flags and interval bounds.
+The fixed GT opportunity definition remains unchanged.
+
+### Validation
+
+Run `python scripts/smoke_test_predictive_cache.py` plus the previous ten
+smoke-test scripts. First run v2 shadow in both broadcast and active camera
+selection under N0 and compare against matching fixed runs using
+`analyze_predictive_handoff.py`. Verify actual dispatch signatures before
+active testing. Then run v2 predictive in both camera modes and use
+`analyze_predictive_active.py` with the respective fixed baselines. The
+recovery analyzer can be run with A/B fixed and C/D v2; use a separate output
+folder from v1. Compare identity sets, not only counts, including GT 147,
+169 and 183. Use the same fixed opportunity JSON and official clock offsets.
+The development window is not an independent validation set. Real reductions
+and identity preservation are empirical goals, not guaranteed by the policy.

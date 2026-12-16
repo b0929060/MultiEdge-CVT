@@ -137,6 +137,11 @@ SHADOW_POLICY = dict(version='predictive-shadow-v1', min_interval_s=.5,
                      max_refresh_s=2., lead_s=.5, freshness_s=2.)
 
 
+CACHE_POLICY = dict(SHADOW_POLICY, version='predictive-cache-v2',
+                    low_speed_border_margin=.05,
+                    suppression_states=['low_speed', 'moving_nonoutward_no_boundary'])
+
+
 def active_policy_hash(meta):
     """Fingerprint the configured rule and motion parameters, not the model/code."""
     fields={k:meta[k] for k in ('mode','schema_version','policy','motion_parameters','freshness_semantics')}
@@ -151,6 +156,11 @@ class PredictiveShadow:
     """
     def __init__(self, args, targets):
         self.active = getattr(args, "handoff_schedule", "shadow") == "predictive"
+        version = getattr(args, "predictive_policy", "v1")
+        if version not in ("v1", "v2"):
+            raise ValueError("unknown predictive policy")
+        self.cache_aware = version == "v2"
+        self.policy = CACHE_POLICY if self.cache_aware else SHADOW_POLICY
         self.motion = MotionEstimator()
         self.priors = ShadowSelector(args.camera_model, args.camera_context)
         self.targets = tuple(targets)
@@ -161,7 +171,7 @@ class PredictiveShadow:
     def metadata(self):
         m = self.priors.metadata()
         meta = dict(mode='predictive' if self.active else 'shadow', schema_version=1,
-                    policy=SHADOW_POLICY.copy(),
+                    policy=self.policy.copy(),
                     motion_parameters={k:getattr(self.motion,k) for k in (
                         'history_size','min_observations','max_gap_frames','horizon_s',
                         'expiration_s','min_speed','min_alignment','max_tracks')},
@@ -219,9 +229,22 @@ class PredictiveShadow:
                    and ack['outcome']==('accepted' if self.active else 'conditional_accepted'))
             freshness[c]=dict(actual=a,virtual=v,fresh_proxy=fresh)
         all_fresh=all(freshness[c]['fresh_proxy'] for c in candidates)
+        # v2 adds only a bounded suppression branch to the v1 fallback.
+        # Missing timing support is not itself evidence of safety. Require a
+        # settled low-speed observation away from the image edge, or reliable
+        # non-outward motion with no imminent boundary proxy.
+        margin=CACHE_POLICY['low_speed_border_margin']
+        low_risk=bool(s.position is not None and (
+            (s.motion_state=='low_speed' and all(margin<=p<=1-margin for p in s.position))
+            or (s.reliable and not outward and s.boundary_time_proxy is None)))
+        cache_skip=bool(self.cache_aware and compatible and low_risk and all_fresh
+                        and not urgent and age is not None
+                        and SHADOW_POLICY['min_interval_s']<=age+1e-9<SHADOW_POLICY['max_refresh_s'])
         gate=False; reason='not_due'; decision='wait'
         if not crop_valid: decision='crop_rejected'; reason='invalid_crop'
         elif last is None: gate=True; decision='initial_share'; reason='first_valid_crop'
+        elif cache_skip and virtual_due and (not s.reliable or not evidence):
+            decision='skip_refresh'; reason='cache_aware_low_risk_freshness'
         elif not compatible or not s.reliable or not evidence:
             gate=virtual_due; decision='periodic_fallback' if gate else 'wait'; reason='insufficient_motion_or_timing'
             if self.active:
@@ -247,6 +270,8 @@ class PredictiveShadow:
                  candidate_targets=candidates,timing_evidence=evidence,urgent_proxy=urgent,
                  virtual_last_attempt_frame=last,virtual_last_attempt_time=tr['last_time'],
                  freshness=freshness)
+        if self.cache_aware:
+            row.update(cache_suppression_eligible=cache_skip, cache_low_risk_motion=low_risk)
         if self.active:
             row.update(schedule_mode='predictive', scheduler_due=virtual_due,
                        scheduler_last_attempt_frame=last, scheduler_last_attempt_time=tr['last_time'],
