@@ -125,3 +125,124 @@ class MotionEstimator:
         if boundary is not None and boundary > self.horizon_s:
             boundary = None
         return state('moving',(vx,vy),d,True,predicted,boundary)
+
+
+# Stage 5.1.4b: independent counterfactual scheduler. No transport calls.
+from dataclasses import asdict
+from src.camera_selection import ShadowSelector, close
+
+SHADOW_POLICY = dict(version='predictive-shadow-v1', min_interval_s=.5,
+                     max_refresh_s=2., lead_s=.5, freshness_s=2.)
+
+
+class PredictiveShadow:
+    """Virtual attempts are separate from fixed attempts. Only coincident actual
+    accepted events can inform virtual freshness; even those are conditional
+    on the hypothetical dispatch and runtime outcome being unchanged.
+    """
+    def __init__(self, args, targets):
+        self.motion = MotionEstimator()
+        self.priors = ShadowSelector(args.camera_model, args.camera_context)
+        self.targets = tuple(targets)
+        self.interval = args.reid_interval
+        self.ttl = args.adaptive_ttl
+        self.tracks = {}
+
+    def metadata(self):
+        m = self.priors.metadata()
+        return dict(mode='shadow', schema_version=1, policy=SHADOW_POLICY.copy(),
+                    motion_parameters={k:getattr(self.motion,k) for k in (
+                        'history_size','min_observations','max_gap_frames','horizon_s',
+                        'expiration_s','min_speed','min_alignment','max_tracks')},
+                    model_sha256=m['model_sha256'], model_compatible=m['model_compatible'],
+                    model_error=m['model_error'],
+                    freshness_semantics='conditional acknowledged coincident events; no remote cache query')
+
+    def expire(self, t):
+        self.motion.expire(t)
+        for lid in list(self.tracks):
+            if t-self.tracks[lid]['seen'] > self.motion.expiration_s:
+                del self.tracks[lid]
+
+    def observe(self, lid, frame, t, bbox, width, height, crop_valid, fixed_due, candidates):
+        s = self.motion.observe(lid,frame,t,bbox,width,height)
+        if lid not in self.tracks and len(self.tracks)>=self.motion.max_tracks:
+            del self.tracks[min(self.tracks,key=lambda k:self.tracks[k]['seen'])]
+        tr = self.tracks.setdefault(lid,dict(seen=t,last=None,last_time=None,actual={},virtual={},early=False))
+        tr['seen']=t
+        candidates=list(candidates)
+        if not candidates or not set(candidates)<=set(self.targets):
+            candidates=list(self.targets)
+        last=tr['last']; age=None if last is None else t-tr['last_time']
+        virtual_due=last is None or frame-last>=self.interval
+        evidence={}; model=self.priors.model
+        context=self.priors.context or {}
+        camera=context.get('cameras',{}).get('c007',{})
+        compatible=bool(model and close(t,camera['offset']+(frame-1)/camera['fps'])
+                        and width==camera['width'] and height==camera['height'])
+        outward=s.zone and s.direction in ('left','right','up','down') and {
+            'left':s.zone.endswith('c0'),'right':s.zone.endswith('c2'),
+            'up':s.zone.startswith('r0'),'down':s.zone.startswith('r2')}[s.direction]
+        if compatible and s.reliable and outward:
+            group=model['by_exit_zone_direction'].get(f'{s.zone}/{s.direction}',{})
+            for target in candidates:
+                r=group.get(target,{})
+                if r.get('timing_support_ok'):
+                    evidence[target]=dict(arrivals=r['observed_arrivals'],
+                        signed_gap_p10=r['exit_to_entry_s']['p10'], overlap=r['overlap_arrivals'])
+        # Negative historical gap can indicate early overlap, never a travel ETA.
+        urgent=bool(s.boundary_time_proxy is not None and any(
+            s.boundary_time_proxy+min(0.,v['signed_gap_p10'])<=SHADOW_POLICY['lead_s']
+            for v in evidence.values()))
+        if not urgent: tr['early']=False
+        freshness={}
+        for c in self.targets:
+            a=tr['actual'].get(c); v=tr['virtual'].get(c)
+            accepted=v.get('accepted_time') if v else None
+            fresh=accepted is not None and 0<=t-accepted<min(self.ttl,SHADOW_POLICY['freshness_s']) and v['outcome']=='conditional_accepted'
+            freshness[c]=dict(actual=a,virtual=v,fresh_proxy=fresh)
+        all_fresh=all(freshness[c]['fresh_proxy'] for c in candidates)
+        gate=False; reason='not_due'; decision='wait'
+        if not crop_valid: decision='crop_rejected'; reason='invalid_crop'
+        elif last is None: gate=True; decision='initial_share'; reason='first_valid_crop'
+        elif not compatible or not s.reliable or not evidence:
+            gate=virtual_due; decision='periodic_fallback' if gate else 'wait'; reason='insufficient_motion_or_timing'
+        elif age+1e-9>=SHADOW_POLICY['max_refresh_s']:
+            gate=True; decision='periodic_fallback'; reason='max_refresh'
+        elif age+1e-9<SHADOW_POLICY['min_interval_s']:
+            decision='wait'; reason='min_interval'
+        elif urgent and not tr['early']:
+            gate=True; decision='predictive_share'; reason='boundary_proxy_with_timing_support'; tr['early']=True
+        elif virtual_due:
+            if set(evidence)==set(candidates) and all_fresh and not urgent:
+                decision='skip_refresh'; reason='conditional_freshness_and_no_urgent_proxy'
+            else:
+                gate=True; decision='keep_refresh'; reason='uncertain_or_stale_target'
+        row=dict(schema_version=1,local_id=lid,frame_id=frame,global_time=t,
+                 motion=asdict(s),fixed_due=bool(fixed_due),virtual_due=virtual_due,
+                 crop_valid=bool(crop_valid),recommended_gate=gate,
+                 actual_gate=bool(fixed_due and crop_valid),decision=decision,reason=reason,
+                 candidate_targets=candidates,timing_evidence=evidence,urgent_proxy=urgent,
+                 virtual_last_attempt_frame=last,virtual_last_attempt_time=tr['last_time'],
+                 freshness=freshness)
+        if gate:
+            tr['last']=frame; tr['last_time']=t
+            for c in candidates:
+                prev=tr['virtual'].get(c,{})
+                tr['virtual'][c]=dict(attempt_time=t,accepted_time=prev.get('accepted_time'),outcome='unknown_counterfactual')
+        return row
+
+    def feedback(self,lid,frame,t,target,result):
+        tr=self.tracks.get(lid)
+        if tr is None: return
+        tx=result.get('transmission') or {}
+        outcome=result['outcome']
+        event_id=tx.get('event_id')
+        previous=tr['actual'].get(target,{})
+        tr['actual'][target]=dict(attempt_time=t,accepted_time=t if outcome=='accepted' else previous.get('accepted_time'),
+                                  outcome=outcome,event_id=event_id)
+        v=tr['virtual'].get(target)
+        if tr['last']==frame and v and v['attempt_time']==t:
+            tr['virtual'][target]=dict(attempt_time=t,accepted_time=t if outcome=='accepted' else v.get('accepted_time'),
+                outcome='conditional_accepted' if outcome=='accepted' else 'conditional_'+outcome,
+                event_id=event_id)

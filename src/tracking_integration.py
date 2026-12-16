@@ -129,6 +129,14 @@ class TrackingIntegration:
             self.selection_metadata["mode"] = selection_mode
             if self.selector.error:
                 print(f"[{selection_mode}] broadcast fallback:", self.selector.error, flush=True)
+        self.predictive = None
+        schedule = getattr(args, 'handoff_schedule', 'fixed')
+        if schedule not in ('fixed', 'shadow'):
+            raise ValueError('invalid handoff schedule')
+        if schedule == 'shadow':
+            from src.predictive_handoff import PredictiveShadow
+            self.predictive = PredictiveShadow(args, self.targets)
+        self.schedule_metadata = (self.predictive.metadata() if self.predictive else {'mode':'fixed'})
         self.run_id = uuid.uuid4().hex[:12]
         self.relays = {}; self.last = {}; self.counts = Counter(); self.closed = False
         self.log = None
@@ -155,7 +163,7 @@ class TrackingIntegration:
                         ttl=args.adaptive_ttl, threshold=args.adaptive_threshold, run_id=self.run_id,
                         start_s=getattr(args,'start',None),end_s=getattr(args,'end',None),benchmark=getattr(args,'benchmark',None),
                         timing_scope='after_preflight',web_preview=bool(getattr(args,'web_preview',False)),
-                        camera_selection=self.selection_metadata, camera_context=getattr(args,'camera_context',None),
+                        handoff_schedule=self.schedule_metadata, camera_selection=self.selection_metadata, camera_context=getattr(args,'camera_context',None),
                         reid_interval=args.reid_interval, reid_history=getattr(args,'reid_history',None),
                         imgsz=getattr(args,'imgsz',None), conf=getattr(args,'conf',None))
         except BaseException:
@@ -180,6 +188,19 @@ class TrackingIntegration:
     def observe_source(self,local_id,frame_id,bbox,width,height):
         if self.selector is not None:
             self.selector.observe(local_id,frame_id,bbox,width,height)
+    def observe_predictive(self,local_id,frame_id,event_time,bbox,width,height,crop_valid):
+        if self.predictive is None: return
+        candidates=list(self.targets)
+        if self.selection_metadata['mode']=='active':
+            from src.active_camera_selection import active_dispatch
+            candidates=active_dispatch(self.selector.decide(local_id,frame_id,event_time,self.targets), self.targets)
+        row=self.predictive.observe(local_id,frame_id,event_time,bbox,width,height,crop_valid,
+                                    self.due(local_id,frame_id),candidates)
+        self.record('predictive_handoff',camera='c007',**row)
+        self.counts['schedule_evaluated']+=1
+        self.counts['schedule_'+row['decision']]+=1
+        self.counts['schedule_virtual_gate']+=int(row['recommended_gate'])
+        self.counts['schedule_actual_gate']+=int(row['actual_gate'])
     def source(self,local_id,frame_id,event_time,crop):
         shadow = (self.selector.decide(local_id,frame_id,event_time,self.targets)
                   if self.selector is not None else None)
@@ -201,6 +222,8 @@ class TrackingIntegration:
                 global_id=f'{self.run_id}-c007-{local_id}',event_time=event_time,
                 bandwidth_mbps=self.args.adaptive_bandwidth_mbps,ttl=self.args.adaptive_ttl))
             mode=row['decision']['mode']; outcome=row['outcome']; calls=row['source_reid_calls']
+            if self.predictive is not None:
+                self.predictive.feedback(local_id,frame_id,event_time,target,row)
             if shadow is not None:
                 shadow['attempted_targets'].append(target)
                 if row.get('transmission') is not None: shadow['transmitted_targets'].append(target)
@@ -247,7 +270,7 @@ class TrackingIntegration:
             fields=['camera','local_id','global_id','source_camera','event_id','similarity','assigned_time']
             writer=csv.DictWriter(f,fieldnames=fields,extrasaction='ignore'); writer.writeheader(); writer.writerows(identities)
         summary=dict(self.counts,unique_target_assignments=len(identities),adapter_wall_s=time.perf_counter()-self.started,timing_scope="after_preflight")
-        summary.update(camera_selection=self.selection_metadata,
+        summary.update(handoff_schedule=self.schedule_metadata, camera_selection=self.selection_metadata,
                        camera_context=getattr(self.args,'camera_context',None),
                        reid_interval=self.args.reid_interval, reid_history=getattr(self.args,'reid_history',None),
                        adaptive_ttl=self.args.adaptive_ttl, adaptive_threshold=self.args.adaptive_threshold,
