@@ -1,4 +1,4 @@
-"""Causal source-camera motion estimation; no sharing decisions or RPCs."""
+"""Causal source-camera motion estimation and scheduling; no transport calls."""
 from collections import deque
 from dataclasses import dataclass
 import math
@@ -129,18 +129,28 @@ class MotionEstimator:
 
 # Stage 5.1.4b: independent counterfactual scheduler. No transport calls.
 from dataclasses import asdict
+import hashlib
+import json
 from src.camera_selection import ShadowSelector, close
 
 SHADOW_POLICY = dict(version='predictive-shadow-v1', min_interval_s=.5,
                      max_refresh_s=2., lead_s=.5, freshness_s=2.)
 
 
+def active_policy_hash(meta):
+    """Fingerprint the configured rule and motion parameters, not the model/code."""
+    fields={k:meta[k] for k in ('mode','schema_version','policy','motion_parameters','freshness_semantics')}
+    return hashlib.sha256(json.dumps(fields,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+
 class PredictiveShadow:
-    """Virtual attempts are separate from fixed attempts. Only coincident actual
+    """Shared v1 policy; predictive mode acts on its own real attempts/ACKs.
+    In Shadow, virtual attempts are separate from fixed attempts. Only coincident actual
     accepted events can inform virtual freshness; even those are conditional
     on the hypothetical dispatch and runtime outcome being unchanged.
     """
     def __init__(self, args, targets):
+        self.active = getattr(args, "handoff_schedule", "shadow") == "predictive"
         self.motion = MotionEstimator()
         self.priors = ShadowSelector(args.camera_model, args.camera_context)
         self.targets = tuple(targets)
@@ -150,13 +160,18 @@ class PredictiveShadow:
 
     def metadata(self):
         m = self.priors.metadata()
-        return dict(mode='shadow', schema_version=1, policy=SHADOW_POLICY.copy(),
+        meta = dict(mode='predictive' if self.active else 'shadow', schema_version=1,
+                    policy=SHADOW_POLICY.copy(),
                     motion_parameters={k:getattr(self.motion,k) for k in (
                         'history_size','min_observations','max_gap_frames','horizon_s',
                         'expiration_s','min_speed','min_alignment','max_tracks')},
                     model_sha256=m['model_sha256'], model_compatible=m['model_compatible'],
                     model_error=m['model_error'],
-                    freshness_semantics='conditional acknowledged coincident events; no remote cache query')
+                    freshness_semantics=('actual per-target acknowledged events; no remote cache query' if self.active
+                                         else 'conditional acknowledged coincident events; no remote cache query'))
+        if self.active:
+            meta['policy_sha256']=active_policy_hash(meta)
+        return meta
 
     def expire(self, t):
         self.motion.expire(t)
@@ -198,8 +213,10 @@ class PredictiveShadow:
         freshness={}
         for c in self.targets:
             a=tr['actual'].get(c); v=tr['virtual'].get(c)
-            accepted=v.get('accepted_time') if v else None
-            fresh=accepted is not None and 0<=t-accepted<min(self.ttl,SHADOW_POLICY['freshness_s']) and v['outcome']=='conditional_accepted'
+            ack = a if self.active else v
+            accepted=ack.get('accepted_time') if ack else None
+            fresh=(accepted is not None and 0<=t-accepted<min(self.ttl,SHADOW_POLICY['freshness_s'])
+                   and ack['outcome']==('accepted' if self.active else 'conditional_accepted'))
             freshness[c]=dict(actual=a,virtual=v,fresh_proxy=fresh)
         all_fresh=all(freshness[c]['fresh_proxy'] for c in candidates)
         gate=False; reason='not_due'; decision='wait'
@@ -207,6 +224,10 @@ class PredictiveShadow:
         elif last is None: gate=True; decision='initial_share'; reason='first_valid_crop'
         elif not compatible or not s.reliable or not evidence:
             gate=virtual_due; decision='periodic_fallback' if gate else 'wait'; reason='insufficient_motion_or_timing'
+            if self.active:
+                reason=('model_or_clock_incompatible' if not compatible else
+                        'motion_'+s.motion_state if not s.reliable else
+                        'not_outward_zone' if not outward else 'insufficient_timing_support')
         elif age+1e-9>=SHADOW_POLICY['max_refresh_s']:
             gate=True; decision='periodic_fallback'; reason='max_refresh'
         elif age+1e-9<SHADOW_POLICY['min_interval_s']:
@@ -215,32 +236,49 @@ class PredictiveShadow:
             gate=True; decision='predictive_share'; reason='boundary_proxy_with_timing_support'; tr['early']=True
         elif virtual_due:
             if set(evidence)==set(candidates) and all_fresh and not urgent:
-                decision='skip_refresh'; reason='conditional_freshness_and_no_urgent_proxy'
+                decision='skip_refresh'; reason=('actual_freshness_and_no_urgent_proxy' if self.active
+                                                else 'conditional_freshness_and_no_urgent_proxy')
             else:
                 gate=True; decision='keep_refresh'; reason='uncertain_or_stale_target'
         row=dict(schema_version=1,local_id=lid,frame_id=frame,global_time=t,
                  motion=asdict(s),fixed_due=bool(fixed_due),virtual_due=virtual_due,
                  crop_valid=bool(crop_valid),recommended_gate=gate,
-                 actual_gate=bool(fixed_due and crop_valid),decision=decision,reason=reason,
+                 actual_gate=bool(gate if self.active else fixed_due and crop_valid),decision=decision,reason=reason,
                  candidate_targets=candidates,timing_evidence=evidence,urgent_proxy=urgent,
                  virtual_last_attempt_frame=last,virtual_last_attempt_time=tr['last_time'],
                  freshness=freshness)
+        if self.active:
+            row.update(schedule_mode='predictive', scheduler_due=virtual_due,
+                       scheduler_last_attempt_frame=last, scheduler_last_attempt_time=tr['last_time'],
+                       unsupported_targets=[c for c in candidates if c not in evidence],
+                       stale_targets=[c for c in candidates if not freshness[c]['fresh_proxy']])
+            for field in ('virtual_due','virtual_last_attempt_frame','virtual_last_attempt_time'):
+                row.pop(field)
+            if gate:
+                tr['pending']=set(candidates)
         if gate:
             tr['last']=frame; tr['last_time']=t
-            for c in candidates:
+            for c in (() if self.active else candidates):
                 prev=tr['virtual'].get(c,{})
                 tr['virtual'][c]=dict(attempt_time=t,accepted_time=prev.get('accepted_time'),outcome='unknown_counterfactual')
         return row
 
     def feedback(self,lid,frame,t,target,result):
         tr=self.tracks.get(lid)
-        if tr is None: return
+        if tr is None:
+            if self.active: raise RuntimeError('predictive feedback has no scheduled track')
+            return
+        if self.active:
+            if (tr['last']!=frame or tr['last_time']!=t or target not in tr.get('pending',set())):
+                raise RuntimeError('predictive feedback does not match a scheduled dispatch')
+            tr['pending'].remove(target)
         tx=result.get('transmission') or {}
         outcome=result['outcome']
         event_id=tx.get('event_id')
         previous=tr['actual'].get(target,{})
         tr['actual'][target]=dict(attempt_time=t,accepted_time=t if outcome=='accepted' else previous.get('accepted_time'),
                                   outcome=outcome,event_id=event_id)
+        if self.active: return
         v=tr['virtual'].get(target)
         if tr['last']==frame and v and v['attempt_time']==t:
             tr['virtual'][target]=dict(attempt_time=t,accepted_time=t if outcome=='accepted' else v.get('accepted_time'),

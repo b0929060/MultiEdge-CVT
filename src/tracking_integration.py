@@ -131,9 +131,9 @@ class TrackingIntegration:
                 print(f"[{selection_mode}] broadcast fallback:", self.selector.error, flush=True)
         self.predictive = None
         schedule = getattr(args, 'handoff_schedule', 'fixed')
-        if schedule not in ('fixed', 'shadow'):
+        if schedule not in ('fixed', 'shadow', 'predictive'):
             raise ValueError('invalid handoff schedule')
-        if schedule == 'shadow':
+        if schedule in ('shadow', 'predictive'):
             from src.predictive_handoff import PredictiveShadow
             self.predictive = PredictiveShadow(args, self.targets)
         self.schedule_metadata = (self.predictive.metadata() if self.predictive else {'mode':'fixed'})
@@ -199,8 +199,9 @@ class TrackingIntegration:
         self.record('predictive_handoff',camera='c007',**row)
         self.counts['schedule_evaluated']+=1
         self.counts['schedule_'+row['decision']]+=1
-        self.counts['schedule_virtual_gate']+=int(row['recommended_gate'])
+        self.counts['schedule_recommended_gate' if self.predictive.active else 'schedule_virtual_gate']+=int(row['recommended_gate'])
         self.counts['schedule_actual_gate']+=int(row['actual_gate'])
+        return row['actual_gate']
     def source(self,local_id,frame_id,event_time,crop):
         shadow = (self.selector.decide(local_id,frame_id,event_time,self.targets)
                   if self.selector is not None else None)

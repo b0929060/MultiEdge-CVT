@@ -71,3 +71,36 @@ For each Shadow run, run `evaluate_handoff_gt.py --run-dir` with IoU 0.5, then `
 ### Acceptance
 
 Run the new Shadow mock-transport test, the motion test and seven existing regression tests. The Shadow test checks fixed dispatch equality in all Camera Selection modes, off-grid early recommendations, independent virtual state, partial ACKs, missing model fallback, invalid crop and expiration. Real GPU/Docker/video and GT comparisons must be executed separately before enabling Active Predictive scheduling.
+
+## Stage 5.1.4c — Active predictive scheduling
+
+The CLI now supports `fixed` (default), `shadow` (recommendation only), and `predictive` (real Source dispatch). The latter requires `--adaptive`; it is independent of Camera Selection's mode. This supersedes the earlier Stage 5.1.4b CLI limitation. The shared v1 rule and all motion/urgency/freshness parameters above remain unchanged. No new Re-ID model, transport, Dashboard or Target schedule is introduced.
+
+### State and guards
+
+- Every Source observation is evaluated before sharing, with the same crop-size gate as the existing pipeline. Only `predictive` uses the returned gate to control dispatch. Fixed and Shadow continue to use the original fixed gate. Active Camera Selection is still responsible for the actual dispatch targets.
+- Active freshness comes from the latest actual acknowledged per-target result and its video event time. A deferred/unconfirmed latest attempt does not authorize a skip, and filtered targets never receive synthetic ACKs. A previous ACK may be retained only as historical information. The scheduler checks feedback against the pending frame, time and target. The 2-second freshness proxy is bounded by the actual TTL; it is not a direct remote-cache query.
+- First valid crops are shared. Unsupported motion/model falls back to the configured fixed interval measured from the scheduler's own last attempt. In the supported branch, the existing minimum interval (0.5 s), maximum refresh (2 s), and one-early-per-urgent-period guards apply. With the development configuration, fixed fallback is 1 s. RPC exceptions retain the original adapter failure behavior; no automatic retries or fabricated acceptance are introduced.
+- Active logs distinguish the scheduler's actual attempt history from Shadow virtual history. `fixed_due` in a predictive run means the original interval would be due **relative to the latest actual attempt**, not the independent Fixed run's gate. `schedule_recommended_gate` and `schedule_actual_gate` must agree; their counts are group counts, not per-target transmissions. Diagnostic reasons separate model/clock, motion state, outward-zone evidence, and timing support. Per-target stale/unsupported lists are also recorded. `policy_sha256` fingerprints the active rule parameters, motion configuration and freshness semantics; it is not a Git code hash.
+
+### Local acceptance and paired development runs
+
+```powershell
+python scripts/smoke_test_predictive_active.py
+```
+
+Run the motion, Shadow and seven existing regression tests as well. The new synthetic test covers actual early and skipped dispatch, independent ACK/Defer/filtered-target state, TTL, initial crop, maximum refresh, fixed fallback, JPEG source bypass and a paired fixed-GT evaluation. The real tracking loop requires local GPU/Docker/video acceptance.
+
+Use the same code version, hardware, resource limits, normal network settings, historical model, and fixed opportunity set for all four development runs. Stop Dashboard/preview. Run sequentially and record the actual output directories under `results/adaptive_tracking/`.
+
+```powershell
+$model = 'results/spatiotemporal/S02_train_000_130_official/camera_model.json'
+$fixed = 'results/camera_selection/S02_145_195_fixed.json'
+# A, B, C, D respectively
+python scripts/track_multicam_online.py --adaptive --start 145 --end 195 --offset7 0 --reid-interval 10 --benchmark --camera-selection broadcast --camera-model $model --handoff-schedule fixed
+python scripts/track_multicam_online.py --adaptive --start 145 --end 195 --offset7 0 --reid-interval 10 --benchmark --camera-selection active --camera-model $model --handoff-schedule fixed
+python scripts/track_multicam_online.py --adaptive --start 145 --end 195 --offset7 0 --reid-interval 10 --benchmark --camera-selection broadcast --camera-model $model --handoff-schedule predictive
+python scripts/track_multicam_online.py --adaptive --start 145 --end 195 --offset7 0 --reid-interval 10 --benchmark --camera-selection active --camera-model $model --handoff-schedule predictive
+```
+
+Run `evaluate_handoff_gt.py --run-dir` on each completed run (IoU 0.5). For C vs A and D vs B, run `analyze_predictive_active.py --run-dir <predictive-dir> --fixed-run <matching-fixed-dir> --fixed-set $fixed`. This separate auditor checks gate/dispatch accounting, actual ACK provenance, configuration, policy fingerprint and model compatibility; it reuses the existing fixed-GT evaluator without relaxing its checks. It writes `predictive_active_analysis/summary.json`; use a new `--output` for repeat analysis. Actual cost, actual target dispatch, verified identity changes, and the risk identities GT 169/183 can be inspected. Early lead is relative to the fixed interval since the last actual attempt, not an ETA or demonstrated earlier recovery. Per-observation skip counts are not transmission savings. Host RPC round-trip and peer HTTP RTT are separately recorded wall-clock metrics, not video-clock recovery latency. The Stage 5.1.4d full four-way ablation, repeated runs, pressure conditions and identity recovery timing analysis remain separate. No claims of actual savings or accuracy improvements follow from mock tests.
