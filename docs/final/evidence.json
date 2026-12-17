@@ -1,0 +1,323 @@
+{
+  "schema": 1,
+  "scope": "Documentation evidence index only; not replacement for original raw acceptance/provenance/experiment files.",
+  "acceptance_summary_sha256": "4b368ed5d34c85a9e315f45e427c2b1032af36d4509ed2b37a395e9c16c2b498",
+  "consolidation_provenance_sha256": "cf9ecc1cb55cc6f1ab1a7d03f2eda234c94c9c38b318b279efd509c99be8a81b",
+  "validated_source": {
+    "head": "14384978cdba6ab66715981ef371fbea62207ebf",
+    "fingerprint": "e55b3bfe8002919d5451bc603719a32f2f8c538780887f52f02770c2fc0360d8",
+    "core_fingerprint": "0c71a051de6b5f1ce6c65225db81ff7cda2e178fad9d59e3da2c646055f98455"
+  },
+  "inputs": {
+    "results/spatiotemporal/S02_train_000_130_official/camera_model.json": {
+      "sha256": "d41a81f50002bb118b89a274931978a1625da78309d19326c217a6b762927603",
+      "size_bytes": 19175
+    },
+    "results/camera_selection/S02_145_195_fixed.json": {
+      "sha256": "fa608c1f71ca4ef7a3e7cae3a77b5924407cd5c1be225957e9075de4f5e0395b",
+      "size_bytes": 6760
+    },
+    "datasets/CityFlowV2/cam_timestamp/S02.txt": {
+      "sha256": "24944e3fd0ae99a5add52d4863fa65b35f244b89424b359d15200e1d49f539c5",
+      "size_bytes": 43
+    },
+    "models/vehicle_reid.onnx": {
+      "sha256": "4aaad3e5db648618b0df3d2ff21c61323985ff9e50194c3d2edd4fb87c92d91f",
+      "size_bytes": 8836743
+    },
+    "models/yolo11n.pt": {
+      "sha256": "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1",
+      "size_bytes": 5613764
+    },
+    "datasets/CityFlowV2/validation/S02/c007/vdo.avi": {
+      "sha256": "0ae141e7350d2229a883dd51b39bc6286a5188c733f25b7ab6e9d69f4bd7cda9",
+      "size_bytes": 268545192
+    },
+    "datasets/CityFlowV2/validation/S02/c007/gt/gt.txt": {
+      "sha256": "d15ec96f9a210659aec7f9f8978e7efca62806eed93ec087ca4b34a4023df60f",
+      "size_bytes": 153578
+    },
+    "datasets/CityFlowV2/validation/S02/c006/vdo.avi": {
+      "sha256": "941552d9e8573e48202a5cb76f379b74bd204882ebe481714f30474275f026ce",
+      "size_bytes": 306491242
+    },
+    "datasets/CityFlowV2/validation/S02/c006/gt/gt.txt": {
+      "sha256": "01d8a4d8178a469ede059dbf0ba7a3146f8f65f7a6780e3546573f63f232f68e",
+      "size_bytes": 183854
+    },
+    "datasets/CityFlowV2/validation/S02/c009/vdo.avi": {
+      "sha256": "fff789138f95357d59dc01dd47f9f8e83af0cc7643311f402204e46435f0a435",
+      "size_bytes": 215051870
+    },
+    "datasets/CityFlowV2/validation/S02/c009/gt/gt.txt": {
+      "sha256": "6a22902a36fba3b10acb1a9e103188953e6aa2de2417bfd99d20f4914c20bb10",
+      "size_bytes": 299700
+    }
+  },
+  "experiment_root": "results/performance_profiling",
+  "experiment_provenance": [
+    {
+      "stage": "5.3a",
+      "summary_file": "stage53a_repeated_20261217_131253_analysis/repeated_ablation_summary.json",
+      "summary_sha256": "8e3bab3db40ada23a6005287c2a05795ae611f7d2c92fd1037511f1c8a723b3d",
+      "matrix_sha256": "dfc0350b5772a78976c996150c3b2bb65477e7e9934cdfb09fcabb19a177a038",
+      "matrix_file": "stage53a_repeated_20261217_131253/matrix.json",
+      "matrix_verified": true,
+      "n_runs": 16,
+      "source": {
+        "head": "f2b40ccbe4d1c08d70f205945670113ce0088272",
+        "fingerprint": "09f664c912dc088fe94f13b68948236d3fda8874221fed709f43a3371bdf38af"
+      }
+    },
+    {
+      "stage": "5.3b",
+      "summary_file": "stage53b_analysis_20261217_150543/runtime_ablation_summary.json",
+      "summary_sha256": "f3f4acbf5d9d124dc4a03b6c9ffe40b38ecd4d5c914dccb915101c16d58c1d5a",
+      "matrix_sha256": "86c650ded101e430891a4115ae5a95b6ae41452f24abf10a55389d1acc4038a4",
+      "matrix_file": "stage53b_runtime_20261217_150543/matrix.json",
+      "matrix_verified": true,
+      "n_runs": 16,
+      "source": {
+        "head": "628f920a69f8bc1c57b2d01c04bc8c8632f62060",
+        "fingerprint": "5691b70494fe16737fea556c1ff24042440148a0d0e39defbd84b51c2bfc43a6"
+      }
+    },
+    {
+      "stage": "5.3c",
+      "summary_file": "stage53c_analysis_20261217_160432/network_ablation_summary.json",
+      "summary_sha256": "bd71d83c677c883a7873b643c80862ab95efcc8d05ad8971b4930c625d4bbf45",
+      "matrix_sha256": "b617c88d3b478454c0293d0c41ec7bacb3cf88226f6e12880053ab841799e513",
+      "matrix_file": "stage53c_network_20261217_160432/matrix.json",
+      "matrix_verified": true,
+      "n_runs": 12,
+      "source": {
+        "head": "b9a55c6cc28e9f2e2143caf5d7ac6b649074c91f",
+        "fingerprint": "b8f37e4bb5b21f3df86248b9f749b1946e614833bda7cc4814cf0ce7ef550f88"
+      }
+    },
+    {
+      "stage": "5.3d",
+      "summary_file": "stage53d_analysis_20261217_164600/cpu_ablation_summary.json",
+      "summary_sha256": "28865b545afaff977256101117c53459e8d2f0686e8720c20fc5a50f38f4e86e",
+      "matrix_sha256": "1f1e6f58fc21be569abddb15375793e78050354f5004aff6416a29cc2357b03a",
+      "matrix_file": "stage53d_cpu_20261217_164600/matrix.json",
+      "matrix_verified": true,
+      "n_runs": 12,
+      "source": {
+        "head": "73fed71373e8d2417edda0c36806abba3d7379f4",
+        "fingerprint": "0c71a051de6b5f1ce6c65225db81ff7cda2e178fad9d59e3da2c646055f98455"
+      }
+    }
+  ],
+  "regression": {
+    "pass": true,
+    "count": 31,
+    "tests": [
+      {
+        "test": "smoke_test_sharing_policy.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_resource_monitor.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_reid_workload.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_adaptive_runtime.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_adaptive_live.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_handoff_gt.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_camera_selection.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_active_camera_selection.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_predictive_handoff.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_predictive_shadow.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_predictive_active.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_predictive_cache.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_source_embedding_reuse.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_resource_cache.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_openvino_tuning.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_rpc_keepalive.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_target_refresh_shadow.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_performance_profiling.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_edge_timing.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_predictive_performance_integration.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_dashboard.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_dashboard_control.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_camera_selection_dashboard.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_tracking_preview.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_live_preview_refinement.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_integrated_dashboard.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_repeated_ablation.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_runtime_ablation.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_network_ablation.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_cpu_ablation.py",
+        "exit_code": 0
+      },
+      {
+        "test": "smoke_test_final_experiment_report.py",
+        "exit_code": 0
+      }
+    ]
+  },
+  "demo": {
+    "automated_pass": true,
+    "manual_browser_checks": {
+      "automated_report_status": "pending user confirmation (not inferred from API)",
+      "operator_confirmation": "All manual checklist items satisfied; no other abnormalities, reported in project conversation."
+    },
+    "job_id": "20261217_181129_72dd435a",
+    "run_id": "20261217_181131",
+    "live_all_cameras": true,
+    "distinct_frame_counts": {
+      "c007": 54,
+      "c006": 54,
+      "c009": 54
+    },
+    "history_api_independent": true,
+    "final_frames": {
+      "c007": {
+        "frame_id": 1950,
+        "video_time": 194.961
+      },
+      "c006": {
+        "frame_id": 1948,
+        "video_time": 194.7
+      },
+      "c009": {
+        "frame_id": 1944,
+        "video_time": 194.96
+      }
+    },
+    "result": {
+      "run": "20261217_181131",
+      "frames": 1502,
+      "handoffs": 250,
+      "accepted": 250,
+      "source_reid": 130,
+      "reuse_hits": 120,
+      "target_reid": 917,
+      "http_body_bytes": 741365,
+      "preview": true,
+      "benchmark_comparison": false,
+      "resource_cache": {
+        "enabled": true,
+        "hits": 114,
+        "source_fetch_calls": 136,
+        "receiver_fetch_calls": 250,
+        "total_fetch_calls": 386
+      }
+    },
+    "compiled_unchanged": true,
+    "deployment_view_unchanged": true,
+    "network_unchanged": true,
+    "final_node_status": {
+      "c007": {
+        "ready": true,
+        "reid_failed": 0,
+        "reid_queue": 0,
+        "active_inference": 0
+      },
+      "c006": {
+        "ready": true,
+        "reid_failed": 0,
+        "reid_queue": 0,
+        "active_inference": 0
+      },
+      "c009": {
+        "ready": true,
+        "reid_failed": 0,
+        "reid_queue": 0,
+        "active_inference": 0
+      }
+    }
+  },
+  "figures": {
+    "source": "Stage 5.4 review regeneration, verified identical four summary and matrix digests to workstation provenance; plots are numeric aggregates, not a fresh run.",
+    "files": {
+      "01_selection_schedule.png": "e7fa4d19b47c58190e2bdf4c28dfa262b2e32643ea521b73d4f9f8240aa0bcbb",
+      "02_runtime.png": "9bda411f0ea3fb09d550423dd4d0f3dbb971549cfad8478643729f77be743b97",
+      "03_bandwidth.png": "e2a71a8508dd9b33180721667148ec81ce0d27080b64729cc9e015eee0393182",
+      "04_cpu_offload.png": "7bbc0d165d350af41c1ba8638945d62a3ab30a2592bcf3629ac5495fa23c7a05"
+    }
+  }
+}
