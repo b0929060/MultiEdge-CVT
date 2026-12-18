@@ -60,6 +60,14 @@ nvidia-smi | Out-File (Join-Path $handoff "nvidia-smi.txt")
 https://www.aicitychallenge.org/2022-data-and-evaluation/
 ```
 
+reid權重下載：
+
+```powershell
+mkdir -p models
+
+wget https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/vehicle-reid-0001/osnet_ain_x1_0_vehicle_reid.onnx -O models/vehicle_reid.onnx
+```
+
 ```text
 datasets/CityFlowV2/
   cam_timestamp/S02.txt
