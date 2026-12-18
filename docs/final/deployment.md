@@ -54,6 +54,12 @@ nvidia-smi | Out-File (Join-Path $handoff "nvidia-smi.txt")
 
 預期路徑（相對 repo 根目錄）：
 
+資料集下載連結（Track 1: City-Scale Multi-Camera Vehicle Tracking）：
+
+```powershell
+https://www.aicitychallenge.org/2022-data-and-evaluation/
+```
+
 ```text
 datasets/CityFlowV2/
   cam_timestamp/S02.txt
